@@ -125,6 +125,9 @@ QPushButton#project {{ border: 1px solid transparent; background: transparent; t
 QPushButton#project:hover {{ background: {PANEL}; }}
 QPushButton#project:checked {{ background: {RAISED}; }}
 QPushButton#project:focus {{ border-color: {ACCENT}; }}
+QPushButton#folder {{ background: {PANEL}; border: 1px solid {LINE}; padding: 0; min-height: 56px; }}
+QPushButton#folder:hover {{ background: {RAISED}; }}
+QPushButton#folder:focus {{ border-color: {ACCENT}; }}
 QToolButton {{ border: 1px solid transparent; border-radius: 6px; background: transparent; font-size: 13px;
     font-weight: 500; padding: 8px 2px; }}
 QToolButton:hover {{ background: {PANEL}; }}

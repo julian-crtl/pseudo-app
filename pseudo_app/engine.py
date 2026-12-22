@@ -72,6 +72,7 @@ class CellHit:
 class FileResult:
     source: Path
     target: Path | None = None
+    target_digest: str = ""
     replaced: int = 0
     person_ids: set[int] = field(default_factory=set)
     error: str = ""
@@ -93,6 +94,35 @@ def collect_paths(inputs: list[Path]) -> tuple[list[tuple[Path, Path]], list[Pat
                 good.append((path, relative))
             else:
                 other.append(path)
+    return good, other
+
+
+# Unterordner, die die App selbst anlegt
+OWN_FOLDERS = ("Pseudonymisiert", "Wiederhergestellt")
+
+
+def scan_folder(source: Path, target: Path | None) -> tuple[list[tuple[Path, Path]], int]:
+    """Quellordner durchsuchen. Liefert (Dateien mit Lage im Ordner, Zahl nicht unterstützter).
+
+    Der Zielordner und eigene Unterordner werden ausgelassen, sonst würden Kopien wieder eingelesen.
+    """
+    if not source.is_dir():
+        raise FileProblem("Der Quellordner wurde nicht gefunden.")
+    root, skip = source.resolve(), target.resolve() if target else None
+    good, other = [], 0
+    for folder, folders, names in os.walk(root):
+        here = Path(folder)
+        folders[:] = sorted(f for f in folders if not f.startswith((".", "$")) and f not in OWN_FOLDERS
+                            and here / f != skip)
+        for name in sorted(names):
+            if name.startswith(("~$", ".")) or name.lower() in ("desktop.ini", "thumbs.db") \
+                    or name.endswith(".teil"):
+                continue
+            path = here / name
+            if path.suffix.lower() in SUFFIXES:
+                good.append((path, path.relative_to(root)))
+            else:
+                other += 1
     return good, other
 
 
@@ -285,11 +315,12 @@ class Scan:
 
 
 # ---- Schreiben -----------------------------------------------------------
-def _free_target(folder: Path, relative: Path, source: Path, subfolder: str) -> Path:
+def _free_target(folder: Path, relative: Path, source: Path, subfolder: str,
+                 earlier: history.FileRecord | None = None) -> Path:
     if (folder / relative).parent.resolve() == source.parent.resolve():
         folder = folder / subfolder         # nie zwischen die Originale mischen
     target, n = folder / relative, 2
-    while target.exists():
+    while target.exists() and not history.own_copy(earlier, target):
         target, n = folder / relative.with_name(f"{relative.stem} ({n}){relative.suffix}"), n + 1
     target.parent.mkdir(parents=True, exist_ok=True)
     return target
@@ -313,19 +344,28 @@ def _out_name(file: SourceFile, text_fn) -> Path:
     return Path(*parts, text_fn(file.relative.stem) + suffix)
 
 
-def _export(files: list[SourceFile], folder: Path, subfolder: str, progress, convert) -> list[FileResult]:
-    """Gemeinsamer Rahmen: jede Datei einzeln umwandeln, Fehler betreffen nur diese Datei."""
+def _export(files: list[SourceFile], folder: Path, subfolder: str, progress, convert,
+            records: dict[str, history.FileRecord] | None = None) -> list[FileResult]:
+    """Gemeinsamer Rahmen: jede Datei einzeln umwandeln, Fehler betreffen nur diese Datei.
+
+    `records`: Dateiliste des Projekts. Die eigene Kopie vom letzten Mal wird ersetzt,
+    solange sie niemand bearbeitet hat; alles andere bleibt unangetastet.
+    """
     results = []
     for i, file in enumerate(files):
         result = FileResult(file.path)
         try:
             data, rows, relative = convert(file, result)
             result.hints += file.notes
-            target = _free_target(folder, relative, file.path, subfolder)
+            earlier = (records or {}).get(history.key(file.path))
+            target = _free_target(folder, relative, file.path, subfolder, earlier)
             _write(target, file, data, rows)
-            result.target = target
+            result.target, result.target_digest = target, history.digest(target.read_bytes())
         except FileProblem as e:
             result.error = str(e)
+        except PermissionError:
+            result.error = "Die Kopie konnte nicht gespeichert werden. Ist sie noch in einem anderen " \
+                           "Programm geöffnet?"
         except OSError as e:
             result.error = f"Konnte nicht gespeichert werden: {e.strerror or e}"
         except Exception as e:
@@ -396,7 +436,7 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
         result.hints += [f"Nicht eindeutig, wer gemeint ist: „{u}“" for u in sorted(unclear)]
         return data, rows, relative
 
-    return _export(scan.files, folder, "Pseudonymisiert", progress, convert)
+    return _export(scan.files, folder, OWN_FOLDERS[0], progress, convert, project.files)
 
 
 def preview_bars(scan: Scan, project: Project, file: SourceFile, skip: set[int]) -> dict[int, list[pdf.Bar]]:
@@ -525,7 +565,7 @@ def restore(files: list[SourceFile], project: Project, folder: Path,
             result.hints.append("Keine Pseudonyme dieses Projekts gefunden.")
         return data, rows, relative
 
-    return _export(files, folder, "Wiederhergestellt", progress, convert)
+    return _export(files, folder, OWN_FOLDERS[1], progress, convert)
 
 
 def _first_names(file: SourceFile, by_last: dict[str, Person]):

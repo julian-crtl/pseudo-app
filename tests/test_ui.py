@@ -232,3 +232,65 @@ def test_fits_small_laptop(window):
     w.show_columns()
     app.processEvents()
     assert w.tree.columnWidth(1) > 200 and w.tree.columnWidth(2) == 208
+
+
+def test_source_and_target_folder(window, tmp_path, monkeypatch):
+    app, w = window
+    from pseudo_app.project import ProjectStore
+    from test_files import make
+    source, target = tmp_path / "Eingang", tmp_path / "Ausgang"
+    source.mkdir()
+    target.mkdir()
+    make(source / "a.xlsx", [["Name"], ["Max Müller"]])
+    w.store = ProjectStore.create("Ordner", "geheim123")
+    w.show_files()                                          # erste Suche läuft hier noch
+    idle = lambda: wait_for(app, lambda: not w.scanning)
+    choose = lambda p: monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(p))
+    choose(source)
+    w.choose_source()
+    wait_for(app, lambda: w.file_table.rowCount() == 1)
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+    w.choose_target()                                       # derselbe Ordner: abgelehnt
+    assert len(warned) == 1 and not w.store.project.target_dir
+    choose(target)
+    w.choose_target()
+    idle()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: pytest.fail("fragt nach Ordner"))
+
+    # Neue Datei erscheint beim Zurückkehren von selbst, eigene Häkchen bleiben
+    w.file_table.item(0, 0).setCheckState(ui.Qt.CheckState.Unchecked)
+    make(source / "b.xlsx", [["Name"], ["Eva Lang"]])
+    w.refresh_files()
+    wait_for(app, lambda: w.file_table.rowCount() == 2)
+    assert w.next_button.text() == "1 Datei pseudonymisieren"
+    shot(w, "10_ordner")
+    for item in (w.source_button, w.target_button):
+        assert item.height() >= 56 and item._path.height() >= item._path.sizeHint().height()
+    for r in range(2):
+        w.file_table.item(r, 0).setCheckState(ui.Qt.CheckState.Checked)
+    idle()
+    w.analyze()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "columns")
+    w.search_names()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "review")
+    assert w.review_next.text() == "Kopien speichern"
+    w.review_done()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "result")
+    assert sorted(p.name for p in target.iterdir()) == ["a.xlsx", "b.xlsx"]
+    w.show_files()
+    idle()
+    assert states(w) == ["Pseudonymisiert"] * 2
+
+    # Entfernte Datei kommt nicht zurück; fehlender Ordner wird angezeigt
+    w.file_table.clearSelection()
+    w.file_table.selectRow(0)
+    w.remove_files()
+    w.refresh_files()
+    idle()
+    app.processEvents()
+    assert w.file_table.rowCount() == 1
+    source.rename(tmp_path / "umbenannt")
+    w.refresh_files()
+    wait_for(app, lambda: w.source_button.problem)
+    assert states(w) == ["Original nicht gefunden"]

@@ -105,6 +105,49 @@ def style_combo(current: str = STYLE_CODE) -> QComboBox:
     return box
 
 
+class FolderButton(QPushButton):
+    """Zeigt einen festgelegten Ordner; Klick legt fest oder öffnet ein Menü."""
+
+    def __init__(self, caption: str, unset: str, slot):
+        super().__init__()
+        self.setObjectName("folder")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.unset_hint = unset
+        self.caption, self.unset, self.folder, self.problem = caption, unset, "", ""
+        box = QHBoxLayout(self)
+        box.setContentsMargins(13, 7, 13, 7)
+        box.setSpacing(12)
+        self._icon = label("", wrap=False)
+        self._path = label("", "strong", wrap=False)
+        self._path.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        texts = QVBoxLayout()
+        texts.setSpacing(1)
+        texts.addWidget(label(caption, "small", wrap=False))
+        texts.addWidget(self._path)
+        box.addWidget(self._icon)
+        box.addLayout(texts, 1)
+        for child in self.findChildren(QLabel):
+            child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.clicked.connect(lambda: slot())
+
+    def show_folder(self, folder: str, problem: str = "") -> None:
+        self.folder, self.problem = folder, problem
+        color = theme.WARN if problem else theme.ACCENT if folder else theme.MUTED
+        self._icon.setPixmap(theme.icon("ordner", color, 20).pixmap(QSize(20, 20)))
+        self.setToolTip(problem or folder or self.unset_hint)
+        self.setAccessibleName(f"{self.caption}: {problem or folder or 'nicht festgelegt'}")
+        self._elide()
+
+    def _elide(self) -> None:
+        text = self.problem or self.folder or self.unset
+        mode = Qt.TextElideMode.ElideMiddle if self.folder and not self.problem else Qt.TextElideMode.ElideRight
+        self._path.setText(self._path.fontMetrics().elidedText(text, mode, max(40, self.width() - 62)))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._elide()
+
+
 class NameRow(QWidget):
     """Zeile „Name … Pseudonym“, optional mit zweiter Zeile und Knopf."""
 
@@ -249,9 +292,9 @@ class DropArea(QFrame):
         self.setObjectName("drop")
         self.setAcceptDrops(True)
         self.setMinimumHeight(height)
-        hint = label(text, "info")
-        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        QVBoxLayout(self).addWidget(hint)
+        self.hint = label(text, "info")
+        self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        QVBoxLayout(self).addWidget(self.hint)
 
     def _active(self, on: bool) -> None:
         self.setProperty("active", "true" if on else "false")

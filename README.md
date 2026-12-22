@@ -15,6 +15,9 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
   vorherigen Stands). **Dieser Ordner sollte gesichert werden; ohne Passwort ist er wertlos.**
 - Ersetzt werden nur Namen. Geburtsdatum, Geschlecht usw. bleiben stehen und können Personen
   weiterhin erkennbar machen.
+- Pro Projekt lassen sich ein Quell- und ein Zielordner festlegen. Neue Dateien im Quellordner erscheinen von selbst
+  in der Liste, Kopien landen ohne Nachfrage im Zielordner. Eine Kopie wird nur ersetzt, wenn sie seit dem letzten
+  Durchlauf nicht verändert wurde.
 - In Word-Dokumenten sucht ein lokales Sprachmodell (spaCy `de_core_news_lg`) nach Namen. Es findet
   nicht garantiert alle – fehlende Namen lassen sich in der App ergänzen.
 - In PDFs werden Namen geschwärzt und das Pseudonym auf den Balken geschrieben. Text und Bildpunkte darunter

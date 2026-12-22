@@ -28,6 +28,7 @@ class FileRecord:
     size: int = -1
     modified: int = -1
     target: str = ""
+    target_digest: str = ""         # Prüfsumme der Kopie, erkennt spätere Bearbeitung
     done_at: str = ""               # ISO-Zeit, leer = noch offen
     persons: int = 0
     person_ids: list[int] = field(default_factory=list)
@@ -65,14 +66,24 @@ def key(path: Path) -> str:
     return str(path.resolve())
 
 
-def add(files: dict[str, FileRecord], found: list[tuple[Path, Path]]) -> int:
+def add(files: dict[str, FileRecord], found: list[tuple[Path, Path]], excluded: list[str] = ()) -> int:
     """Neue Dateien aufnehmen. Eigene Kopien aus früheren Läufen werden übersprungen."""
-    copies = {key(Path(r.target)) for r in files.values() if r.target}
+    skip = {key(Path(r.target)) for r in files.values() if r.target} | set(excluded)
     before = len(files)
     for path, relative in found:
-        if key(path) not in copies:
+        if key(path) not in skip:
             files.setdefault(key(path), FileRecord(str(path), str(relative)))
     return len(files) - before
+
+
+def own_copy(entry: FileRecord | None, path: Path) -> bool:
+    """Ist `path` die unveränderte Kopie aus dem letzten Lauf? Nur dann darf sie ersetzt werden."""
+    if entry is None or not entry.target_digest or key(Path(entry.target)) != key(path):
+        return False
+    try:
+        return digest(path.read_bytes()) == entry.target_digest
+    except OSError:
+        return False
 
 
 def record(files: dict[str, FileRecord], result, source=None) -> None:
@@ -83,6 +94,7 @@ def record(files: dict[str, FileRecord], result, source=None) -> None:
         return
     entry.digest, entry.size, entry.modified = source.digest, source.size, source.modified
     entry.target, entry.done_at = str(result.target), datetime.now().isoformat(timespec="seconds")
+    entry.target_digest = result.target_digest
     entry.person_ids, entry.leaks = sorted(result.person_ids), len(result.leaks)
     entry.persons = len(entry.person_ids)
     entry.manual = {str(page): [list(r) for r in bars] for page, bars in source.manual.items() if bars}

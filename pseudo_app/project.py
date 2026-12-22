@@ -66,6 +66,9 @@ class Project:
     decisions: dict[str, list[int]] = field(default_factory=dict)   # Schlüssel -> [gewählt, Alternativen]
     files: dict[str, FileRecord] = field(default_factory=dict)      # Dateiliste mit Stand
     last_output: str = ""
+    source_dir: str = ""            # neue Dateien von hier erscheinen von selbst in der Liste
+    target_dir: str = ""            # Kopien landen ohne Nachfrage hier
+    excluded: list[str] = field(default_factory=list)   # im Quellordner, aber bewusst entfernt
 
     # ---- Personen -------------------------------------------------------
     def key_index(self) -> dict[str, set[int]]:

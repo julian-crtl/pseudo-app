@@ -5,7 +5,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSize, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLineEdit,
@@ -17,7 +17,7 @@ from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, l
 from .resolver import Resolver, german_date
 from .tables import NONE
 from .widgets import (
-    DropArea, FileImage, NameRow, NewProjectDialog, PageView, PasswordDialog, QuestionDialog, RestoreDialog,
+    DropArea, FileImage, FolderButton, NameRow, NewProjectDialog, PageView, PasswordDialog, QuestionDialog, RestoreDialog,
     add_row, ask, button, check_item, label, make_table, row, style_combo, tool)
 
 APP_NAME = "Pseudonymisierer"
@@ -94,6 +94,8 @@ class MainWindow(QMainWindow):
         self.resolver: Resolver | None = None
         self.load_errors: list[engine.FileResult] = []
         self.restoring = False
+        self.scanning = self.scan_again = False
+        self.states: dict[str, str] = {}
         self.busy: QProgressDialog | None = None
         self.stack = QStackedWidget()
         center = QWidget()
@@ -127,6 +129,12 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, "bar_side"):
             self._fit()
+
+    def changeEvent(self, event) -> None:
+        """Zurück im Fenster: Vielleicht wurden inzwischen Dateien abgelegt oder geändert."""
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self.refresh_files()
 
     def _go(self, page: str) -> None:
         self.stack.setCurrentIndex(PAGES.index(page))
@@ -291,6 +299,15 @@ class MainWindow(QMainWindow):
         add.setMenu(menu)
         page.head.addWidget(add)
         page.body.setContentsMargins(0, 0, 0, 18)
+        self.source_button = FolderButton("Quellordner", "Ordner festlegen …",
+                                          lambda: self._folder_clicked("source"))
+        self.target_button = FolderButton("Zielordner", "Ordner festlegen …",
+                                          lambda: self._folder_clicked("target"))
+        folders = row()
+        folders.setContentsMargins(28, 0, 28, 4)
+        folders.addWidget(self.source_button, 1)
+        folders.addWidget(self.target_button, 1)
+        page.body.addLayout(folders)
         self.file_table = make_table(["", "Datei", "Status", "Personen", "Zuletzt verarbeitet"],
                                      {0: 50, 2: 172, 3: 80, 4: 150}, row_height=52)
         self.file_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -300,7 +317,9 @@ class MainWindow(QMainWindow):
         self.file_table.itemSelectionChanged.connect(self._show_details)
         self.file_table.itemDoubleClicked.connect(lambda _: self.open_copy())
         page.body.addWidget(self.file_table, 3)
-        self.drop = DropArea()
+        self.source_button.unset_hint = "Neue Dateien aus diesem Ordner erscheinen von selbst in der Liste"
+        self.target_button.unset_hint = "Kopien werden ohne Nachfrage in diesem Ordner gespeichert"
+        self.drop = DropArea(height=64)
         self.drop.dropped.connect(self.add_paths)
         holder = QHBoxLayout()
         holder.setContentsMargins(28, 0, 28, 0)
@@ -357,19 +376,128 @@ class MainWindow(QMainWindow):
         self._update_files()
         if self.file_table.rowCount() and not self._selected():
             self.file_table.selectRow(0)
+        self._show_folders()
         self._go("files")
+        self.refresh_files()
+
+    # ---- Quell- und Zielordner
+    def _show_folders(self, problem: str = "") -> None:
+        project = self.store.project
+        self.source_button.show_folder(project.source_dir, problem)
+        self.target_button.show_folder(project.target_dir)
+        self.drop.hint.setText("Weitere Dateien oder Ordner hierher ziehen" if project.source_dir
+                               else "Dateien oder Ordner hierher ziehen")
+
+    def _folder_clicked(self, which: str) -> None:
+        source = which == "source"
+        button_, current = (self.source_button, self.store.project.source_dir) if source else \
+            (self.target_button, self.store.project.target_dir)
+        choose = self.choose_source if source else self.choose_target
+        if not current:
+            choose()
+            return
+        menu = QMenu(self)
+        menu.addAction("Anderen Ordner wählen …", choose)
+        menu.addAction("Ordner öffnen", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(current)))
+        menu.addAction("Nicht mehr verwenden", lambda: self._set_folder(which, ""))
+        menu.exec(button_.mapToGlobal(QPoint(0, button_.height() + 4)))
+
+    def _set_folder(self, which: str, folder: str) -> None:
+        setattr(self.store.project, f"{which}_dir", folder)
+        self._save_list()
+        self._show_folders()
+        self.refresh_files()
+
+    def choose_source(self) -> None:
+        name = QFileDialog.getExistingDirectory(self, "Aus welchem Ordner sollen Dateien geholt werden?",
+                                                self.store.project.source_dir)
+        if not name:
+            return
+        folder, target = Path(name).resolve(), self.store.project.target_dir
+        if folder == Path.home().resolve() or folder.parent == folder:
+            QMessageBox.warning(self, "Quellordner", "Dieser Ordner ist zu umfassend. Bitte einen eigenen Ordner "
+                                                     "für die Originaldateien wählen.")
+        elif target and folder == Path(target).resolve():
+            QMessageBox.warning(self, "Quellordner", "Das ist schon der Zielordner. Originale und Kopien "
+                                                     "brauchen getrennte Ordner.")
+        else:
+            self._set_folder("source", str(folder))
+
+    def choose_target(self) -> None:
+        name = QFileDialog.getExistingDirectory(self, "In welchen Ordner sollen die Kopien?",
+                                                self.store.project.target_dir or self.store.project.last_output)
+        if not name:
+            return
+        folder, source = Path(name).resolve(), self.store.project.source_dir
+        if source and folder == Path(source).resolve():
+            QMessageBox.warning(self, "Zielordner", "Das ist schon der Quellordner. Originale und Kopien "
+                                                    "brauchen getrennte Ordner.")
+        elif self._cloud_ok(folder):
+            self._set_folder("target", str(folder))
+
+    def refresh_files(self) -> None:
+        """Quellordner im Hintergrund durchsuchen und den Stand aller Dateien auffrischen."""
+        if self.store is None or PAGES[self.stack.currentIndex()] != "files":
+            return
+        if self.scanning:                       # z. B. Ordner während einer Suche geändert
+            self.scan_again = True
+            return
+        store, project = self.store, self.store.project
+        source, target = project.source_dir, project.target_dir
+        records = list(project.files.items())
+
+        def job(_):
+            found, other, problem = [], 0, ""
+            if source:
+                try:
+                    found, other = engine.scan_folder(Path(source), Path(target) if target else None)
+                except (engine.FileProblem, OSError):
+                    problem = "Ordner nicht gefunden"
+            return found, other, problem, {k: r.state() for k, r in records}
+
+        self.scanning = True
+        self.scan_worker = worker = Worker(self, job)
+        worker.done.connect(lambda result: self._refreshed(store, *result))
+        worker.finished.connect(self._scan_over)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _scan_over(self) -> None:
+        again, self.scanning, self.scan_again = self.scan_again, False, False
+        if again:
+            self.refresh_files()
+
+    def _refreshed(self, store: ProjectStore, found, other: int, problem: str, states: dict[str, str]) -> None:
+        if self.store is not store or PAGES[self.stack.currentIndex()] != "files":
+            return                              # inzwischen woanders
+        added = history.add(store.project.files, found, store.project.excluded)
+        if added:
+            self._save_list()
+        if added or states != self.states:
+            self._update_files()
+            if not self._selected() and self.file_table.rowCount():
+                self.file_table.selectRow(0)
+            self._update_sidebar()
+        self._show_folders(problem)
+        if other and not problem:
+            self.source_button.setToolTip(f"{store.project.source_dir}\n{other} Dateien mit anderem Format "
+                                          "werden übersprungen")
 
     def _update_files(self) -> None:
         """Dateiliste mit aktuellem Stand; wartende Dateien sind schon angekreuzt."""
         records = self.store.project.files
-        self.states = {k: r.state() for k, r in records.items()}
+        # Eigene Häkchen behalten, solange sich am Stand der Datei nichts geändert hat
+        kept = {i.data(Qt.ItemDataRole.UserRole): i.checkState() == Qt.CheckState.Checked
+                for i in (self.file_table.item(r, 0) for r in range(self.file_table.rowCount()))}
+        earlier, self.states = self.states, {k: r.state() for k, r in records.items()}
         table, before = self.file_table, set(self._selected())
         table.blockSignals(True)
         table.clearSelection()
         table.setRowCount(len(records))
         for r, (key, entry) in enumerate(records.items()):
             state = self.states[key]
-            table.setItem(r, 0, check_item(state in history.PENDING, key, enabled=state != history.NO_SOURCE))
+            checked = kept[key] if key in kept and earlier.get(key) == state else state in history.PENDING
+            table.setItem(r, 0, check_item(checked, key, enabled=state != history.NO_SOURCE))
             for c, text in enumerate((entry.relative, history.LABELS[state],
                                       str(entry.persons) if entry.done_at else "–", entry.when or "–"), 1):
                 item = QTableWidgetItem(text)
@@ -390,7 +518,8 @@ class MainWindow(QMainWindow):
         people = len(self.store.project.persons)
         self.files_info.setText(
             f"{done} von {len(records)} Dateien fertig, {people} bekannte Personen" if records else
-            "Ziehe Excel-, CSV-, Word- oder PDF-Dateien in das Feld. Die Originale werden nie verändert.")
+            "Lege einen Quellordner fest oder ziehe Excel-, CSV-, Word- oder PDF-Dateien in das Feld. "
+            "Die Originale werden nie verändert.")
         counts = Counter(self.states.values())
         parts = [f"{counts[s]} {text}" for s, text in (
             (history.OPEN, "offen"), (history.CHANGED, "geändert"), (history.LEAK, "zu prüfen"),
@@ -457,8 +586,12 @@ class MainWindow(QMainWindow):
 
     def remove_files(self) -> None:
         """Nur aus der Liste. Original, Kopie und bekannte Namen bleiben erhalten."""
+        project = self.store.project
         for key in self._selected():
-            self.store.project.files.pop(key, None)
+            project.files.pop(key, None)
+            if project.source_dir and Path(project.source_dir) in Path(key).parents \
+                    and key not in project.excluded:
+                project.excluded.append(key)        # sonst käme die Datei gleich wieder
         self._save_list()
         self._update_files()
         self._update_sidebar()
@@ -472,7 +605,9 @@ class MainWindow(QMainWindow):
 
     def add_paths(self, inputs: list[Path]) -> None:
         good, other = engine.collect_paths(inputs)
-        if history.add(self.store.project.files, good):
+        wanted, project = {history.key(p) for p, _ in good}, self.store.project
+        project.excluded = [k for k in project.excluded if k not in wanted]
+        if history.add(project.files, good):
             self._save_list()
         self._update_files()
         if self.file_table.rowCount() and not self._selected():
@@ -783,7 +918,7 @@ class MainWindow(QMainWindow):
                     item.setForeground(QColor(theme.ACCENT))
                     item.setFont(theme.mono())
                 self.review.setItem(r, c, item)
-        self.review_next.setText("Weiter zu den PDF-Seiten" if self._pdf_pages() else "Kopien speichern …")
+        self.review_next.setText("Weiter zu den PDF-Seiten" if self._pdf_pages() else self._save_text())
         self.review_info.setText(f"{len(spellings)} Personen gefunden. Entferne das Häkchen, falls etwas kein "
                                  "Name ist, zum Beispiel „Zwischensumme“.")
         self._go("review")
@@ -890,7 +1025,7 @@ class MainWindow(QMainWindow):
                              for f in self.files if f.is_pdf}
         self.names_by_label = {project.pseudonym(p.id, kind): p.display
                                for p in project.persons.values() for kind in (FIRST, LAST, FULL)}
-        self.save_button.setText("Kopie speichern …" if len(self.files) == 1 else "Kopien speichern …")
+        self.save_button.setText(self._save_text())
         self._go("preview")
         QApplication.processEvents()            # erst jetzt steht die Breite der Arbeitsfläche fest
         file, number = self.preview_pages[0]
@@ -937,17 +1072,32 @@ class MainWindow(QMainWindow):
             self.page_view.select(None, data or "")
 
     # ---- Speichern -------------------------------------------------------
+    def _save_text(self) -> str:
+        """Mit Punkten, wenn noch nach dem Ordner gefragt wird."""
+        text = "Kopie speichern" if len(self.files) == 1 else "Kopien speichern"
+        return text if self.store.project.target_dir else f"{text} …"
+
+    def _cloud_ok(self, folder: Path) -> bool:
+        return not engine.is_cloud_path(folder) or ask(
+            self, "Cloud-Ordner", "Dieser Ordner gehört vermutlich zu einem Cloud-Dienst wie OneDrive. "
+            "Die Dateien würden dann ins Internet hochgeladen.", "Trotzdem hier speichern", "Abbrechen")
+
     def _choose_folder(self) -> Path | None:
-        start = self.store.project.last_output or str(self.paths[0][0].parent)
+        project = self.store.project
+        # Dateien mit echten Namen gehören nicht ungefragt zu den pseudonymisierten Kopien
+        if project.target_dir and not self.restoring:
+            try:
+                Path(project.target_dir).mkdir(exist_ok=True)
+                return Path(project.target_dir)
+            except OSError:
+                QMessageBox.warning(self, "Zielordner", "Der Zielordner ist nicht erreichbar. Bitte für dieses "
+                                                        "Mal einen anderen Ordner wählen.")
+        start = str(self.paths[0][0].parent) if self.restoring else \
+            project.last_output or str(self.paths[0][0].parent)
         name = QFileDialog.getExistingDirectory(self, "Wohin sollen die Kopien gespeichert werden?", start)
         if not name:
             return None
-        folder = Path(name)
-        if engine.is_cloud_path(folder) and not ask(
-                self, "Cloud-Ordner", "Dieser Ordner gehört vermutlich zu einem Cloud-Dienst wie OneDrive. "
-                "Die Dateien würden dann ins Internet hochgeladen.", "Trotzdem hier speichern", "Abbrechen"):
-            return None
-        return folder
+        return Path(name) if self._cloud_ok(Path(name)) else None
 
     def export(self) -> None:
         folder = self._choose_folder()
@@ -1031,7 +1181,8 @@ class MainWindow(QMainWindow):
         self.result_tree.expandAll()
         self.result_tree.setColumnWidth(0, 360)
         self.result_title.setText("Fertig" if not problems else "Fertig, bitte Hinweise ansehen")
-        self.result_info.setText("Sieh die Kopien vor dem Weitergeben kurz an. Ersetzt werden nur Namen. "
+        saved = f"Gespeichert in {folder}. " if folder else ""
+        self.result_info.setText(saved + "Sieh die Kopien vor dem Weitergeben kurz an. Ersetzt werden nur Namen. "
                                  "Geburtsdatum, Geschlecht, Adressen usw. bleiben stehen."
                                  if not self.restoring else "Diese Dateien enthalten wieder echte Namen.")
         self._go("result")
