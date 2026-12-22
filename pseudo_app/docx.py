@@ -8,30 +8,17 @@ from __future__ import annotations
 import io
 import re
 import zipfile
-from dataclasses import dataclass
 from typing import Callable
 
 from lxml import etree
 
-from .names import apply_spans, is_placeholder
+from .blocks import Block, Span
+from .names import apply_spans
 from .ooxml import is_text_part, local, parse, rewrite_package, scrub_attributes
-from .project import FIRST, FULL, LAST
-from .tables import classify_header, normalize_header
+from .tables import name_cells
 
 _TEXT_PARTS = re.compile(r"word/(?:document|header\d*|footer\d*|footnotes|endnotes|comments|glossary/document)\.xml")
 _BREAKS = {"tab": "\t", "br": "\n", "cr": "\n", "noBreakHyphen": "-", "ptab": "\t"}
-
-Span = tuple[int, int, str]
-
-
-@dataclass
-class Block:
-    """Ein Absatz (oder gelöschter Text im Änderungsverlauf)."""
-    part: str
-    index: int
-    text: str
-    kind: str | None = None     # full/first/last: steht laut Tabellenkopf ein Name darin
-    raw: str | None = None      # zusammengesetzter Name bei getrennten Spalten
 
 
 def _walk(p):
@@ -67,44 +54,14 @@ def _cell_text(cell) -> str:
 
 
 def _table_kinds(root) -> dict:
-    """Absätze in Namensspalten oder hinter Beschriftungen wie "Name:"."""
+    """Absätze in Namensspalten oder hinter Beschriftungen wie "Name:" -> (Art, Name)."""
     out = {}
     for table in root.iter("{*}tbl"):
         grid = [[c for c in r if local(c) == "tc"] for r in table if local(r) == "tr"]
-        texts = [[_cell_text(c) for c in r] for r in grid]
-        if not grid:
-            continue
-        name_kinds = (FULL, FIRST, LAST)
-
-        def mark(cells: dict[str, tuple]) -> None:
-            """cells: Art -> (Zelle, Text) einer Person"""
-            pair = FIRST in cells and LAST in cells and FULL not in cells
-            raw = f"{cells[LAST][1]}, {cells[FIRST][1]}" if pair else None
-            for kind, (cell, _) in cells.items():
-                for p in cell.iter("{*}p"):
-                    out[p] = (kind, raw)
-
-        def kinds_of(labels: list[str]) -> list[str | None]:
-            kinds = [classify_header(t) for t in labels]
-            if FIRST in kinds and LAST not in kinds:
-                kinds = [LAST if normalize_header(t) == "name" else k for t, k in zip(labels, kinds)]
-            return kinds
-
-        left = [r[0] if r else "" for r in texts]
-        if sum(classify_header(t) is not None for t in left) >= 2:      # Formular: links Beschriftung
-            found = {}
-            for cells, words, kind in zip(grid, texts, kinds_of(left)):
-                if kind in name_kinds and len(cells) > 1 and not is_placeholder(words[1]):
-                    if kind in found:
-                        mark(found)
-                        found = {}
-                    found[kind] = (cells[1], words[1])
-            mark(found)
-            continue
-        kinds = kinds_of(texts[0])                                      # Liste: oben Kopfzeile
-        for cells, words in zip(grid[1:], texts[1:]):
-            mark({k: (c, w) for k, c, w in zip(kinds, cells, words)
-                  if k in name_kinds and not is_placeholder(w)})
+        found = name_cells([[_cell_text(c) for c in r] for r in grid])
+        for (r, c), value in found.items():
+            for p in grid[r][c].iter("{*}p"):
+                out[p] = value
     return out
 
 

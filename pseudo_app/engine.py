@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING
 
 from openpyxl.utils import get_column_letter
 
-from . import docx, tables, word_convert, xlsx_rewrite
+from . import docx, pdf, tables, word_convert, xlsx_rewrite
+from .blocks import Block, Span
 from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, parse_name, split_people
 from .project import FIRST, FULL, LAST, STYLE_FAKE, Person, Project
 from .resolver import Mentions, NameRef, Resolver
@@ -21,7 +22,7 @@ from .tables import NONE, TABLE_SUFFIXES, Table, classify_header, normalize_head
 if TYPE_CHECKING:                       # das Sprachmodell wird erst bei Bedarf geladen
     from .detect import Hit, Suggestion
 
-SUFFIXES = TABLE_SUFFIXES | {".docx", ".doc"}
+SUFFIXES = TABLE_SUFFIXES | {".docx", ".doc", ".pdf"}
 
 _GENDERS = {"m": "m", "maennlich": "m", "mann": "m", "herr": "m", "male": "m",
             "w": "f", "weiblich": "f", "frau": "f", "f": "f", "female": "f"}
@@ -37,10 +38,15 @@ class SourceFile:
     path: Path
     relative: Path                      # Lage innerhalb des gewählten Ordners
     tables: list[Table] = field(default_factory=list)
-    data: bytes = b""                   # Inhalt als .xlsx bzw. .docx
+    data: bytes = b""                   # Inhalt als .xlsx, .docx oder .pdf
     csv_format: tables.CsvFormat | None = None
-    blocks: list[docx.Block] | None = None      # nur bei Word-Dokumenten
+    blocks: list[Block] | None = None   # nur bei Word und PDF
     notes: list[str] = field(default_factory=list)
+    manual: dict[int, list[tuple]] = field(default_factory=dict)    # PDF: selbst gezogene Balken
+
+    @property
+    def is_pdf(self) -> bool:
+        return self.path.suffix.lower() == ".pdf"
 
 
 @dataclass
@@ -90,12 +96,16 @@ def is_cloud_path(path: Path) -> bool:
     return bool(_CLOUD.search(str(path)))
 
 
-def load(path: Path, relative: Path, project: Project) -> SourceFile:
+def load(path: Path, relative: Path, project: Project, status=lambda text: None) -> SourceFile:
     source, suffix = SourceFile(path, relative), path.suffix.lower()
     try:
         if suffix == ".csv":
             table, source.csv_format = tables.read_csv(path)
             source.tables = [table]
+        elif suffix == ".pdf":
+            source.data, source.blocks, notes = pdf.read(
+                path.read_bytes(), lambda text: status(f"{path.name}: {text}"))
+            source.notes += notes
         elif suffix in (".docx", ".doc"):
             if suffix == ".doc":
                 source.data = word_convert.doc_to_docx(path)
@@ -113,6 +123,9 @@ def load(path: Path, relative: Path, project: Project) -> SourceFile:
             source.tables = tables.read_xlsx(io.BytesIO(source.data))
     except PermissionError as e:
         raise FileProblem("Die Datei ist gesperrt. Ist sie noch in Excel oder Word geöffnet?") from e
+    except pdf.Protected as e:
+        raise FileProblem("Das PDF ist mit einem Passwort geschützt. Bitte zuerst ohne Passwort "
+                          "speichern.") from e
     except word_convert.WordMissing as e:
         raise FileProblem("Für alte .doc-Dateien muss Microsoft Word auf diesem Computer installiert "
                           "sein. Alternativ die Datei in Word als .docx speichern.") from e
@@ -304,6 +317,8 @@ def _export(files: list[SourceFile], folder: Path, subfolder: str, progress, con
             target = _free_target(folder, relative, file.path, subfolder)
             _write(target, file, data, rows)
             result.target = target
+        except FileProblem as e:
+            result.error = str(e)
         except OSError as e:
             result.error = f"Konnte nicht gespeichert werden: {e.strerror or e}"
         except Exception as e:
@@ -354,9 +369,13 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
             found = [h for h in hits.get(id(file), []) if h.ref and h.ref.pid is not None]
             spans = _document_spans(file, found, project, index, render)
             result.replaced = sum(map(len, spans.values()))
-            data, notes = docx.rewrite(file.data, spans, text_fn)
-            rows, texts = None, docx.all_texts(data)
-            persons = {h.ref.pid for h in found}
+            rows, notes, persons = None, [], {h.ref.pid for h in found}
+            if file.is_pdf:
+                data = pdf.rewrite(file.data, file.blocks, spans, text_fn, file.manual)
+                texts = pdf.all_texts(data, file.blocks, spans, file.manual)
+            else:
+                data, notes = docx.rewrite(file.data, spans, text_fn)
+                texts = docx.all_texts(data)
         else:
             edits, value_map = _table_edits(file, cells.get(id(file), []), project, result)
             data, rows, notes = _apply_tables(file, edits, text_fn, value_map)
@@ -368,6 +387,21 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
         return data, rows, relative
 
     return _export(scan.files, folder, "Pseudonymisiert", progress, convert)
+
+
+def preview_bars(scan: Scan, project: Project, file: SourceFile, skip: set[int]) -> dict[int, list[pdf.Bar]]:
+    """Balken je PDF-Seite, wie sie beim Speichern entstehen. `skip` = abgewählte Personen."""
+    found = [h for f, h in scan.hits if f is file and h.ref and h.ref.pid is not None and h.ref.pid not in skip]
+    index = project.real_index()
+
+    def render(pids: tuple[int, ...]) -> str:
+        return project.pseudonyms(pids)
+
+    spans = _document_spans(file, found, project, index, render)
+    if skip:                            # abgewählte Personen auch nicht über den Textabgleich
+        names = {project.pseudonym(p) for p in skip}
+        spans = {k: [s for s in v if s[2] not in names] for k, v in spans.items()}
+    return pdf.page_bars(file.blocks, spans)
 
 
 def _table_edits(file: SourceFile, cell_hits: list[CellHit], project: Project, result: FileResult):
@@ -393,7 +427,7 @@ def _table_edits(file: SourceFile, cell_hits: list[CellHit], project: Project, r
 
 
 def _document_spans(file: SourceFile, found: list[Hit], project: Project, index, render):
-    spans: dict[tuple[str, int], list[docx.Span]] = {}
+    spans: dict[tuple[str, int], list[Span]] = {}
     for hit in found:
         person, kind = project.persons[hit.ref.pid], hit.kind
         name = parse_name(hit.raw)
@@ -457,6 +491,11 @@ def restore(files: list[SourceFile], project: Project, folder: Path,
     by_last = project.person_by_fake_last()
 
     def convert(file: SourceFile, result: FileResult):
+        if file.is_pdf:
+            raise FileProblem("Geschwärzte PDFs lassen sich nicht zurückübersetzen, der Text darunter "
+                              "ist gelöscht. Bitte das Original verwenden. Wer hinter einem Pseudonym "
+                              "steht, zeigt „Bekannte Namen“.")
+
         def text_fn(text: str) -> str:
             spans = project.restore_spans(text)
             result.replaced += len(spans)

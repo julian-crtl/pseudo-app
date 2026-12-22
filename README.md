@@ -1,11 +1,11 @@
 # Pseudonymisierer
 
 Windows-App, die Personennamen in Tabellen und Dokumenten durch Pseudonyme ersetzt – vollständig offline.
-Derzeit: `.xlsx`, `.xls`, `.csv`, `.docx`, `.doc` (benötigt installiertes Word). Geplant: `.pdf`.
+Formate: `.xlsx`, `.xls`, `.csv`, `.docx`, `.doc` (benötigt installiertes Word) und `.pdf` (auch Scans).
 
 ## Ablauf in der App
 Projekt anlegen oder öffnen → Dateien/Ordner hineinziehen → Spalten prüfen (Tabellen) → Vorschläge
-prüfen (Word) → Rückfragen beantworten → Namen prüfen → Kopien speichern. Mit „Echte Namen wiederherstellen“ geht es zurück.
+prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten ansehen → Kopien speichern. Mit „Echte Namen wiederherstellen“ geht es zurück.
 
 ## Gut zu wissen
 - Originale werden nie verändert, es entstehen immer Kopien.
@@ -15,6 +15,10 @@ prüfen (Word) → Rückfragen beantworten → Namen prüfen → Kopien speicher
   weiterhin erkennbar machen.
 - In Word-Dokumenten sucht ein lokales Sprachmodell (spaCy `de_core_news_lg`) nach Namen. Es findet
   nicht garantiert alle – fehlende Namen lassen sich in der App ergänzen.
+- In PDFs werden Namen geschwärzt und das Pseudonym auf den Balken geschrieben. Text und Bildpunkte darunter
+  sind gelöscht, geschwärzte PDFs lassen sich daher nicht zurückübersetzen.
+- Scans liest die App per Texterkennung. Handschrift, Unterschriften und Stempel erkennt sie nicht: dafür kann man
+  in der Vorschau selbst Balken ziehen.
 - Gleicher Name mit anderem Geburtsdatum: die App fragt nach. Dafür speichert sie Geburtsdaten in der
   verschlüsselten Projektdatei.
 - In Freitext-Zellen von Tabellen werden nur bekannte *vollständige* Namen ersetzt. Einzelne Nachnamen
@@ -24,9 +28,14 @@ prüfen (Word) → Rückfragen beantworten → Namen prüfen → Kopien speicher
 ## Entwicklung
 ```
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python hole_ocr_daten.py                  # einmalig, für die Texterkennung
 .venv/bin/python -m pseudo_app                      # App starten
 .venv/bin/python -m pytest -q                       # Tests
 .venv/bin/python testdaten/erzeuge_testdaten.py     # Testdateien neu erzeugen
 ```
 Die Windows-Installationsdatei baut GitHub Actions (`.github/workflows/windows.yml`); sie liegt
 danach im Repository unter „Releases“.
+
+## Lizenzhinweis
+Für PDFs wird PyMuPDF verwendet (AGPL-3.0). Für die private Nutzung ist das unproblematisch. Soll die App
+weitergegeben oder verkauft werden, muss der Quellcode mitgegeben oder eine kommerzielle Lizenz gekauft werden.

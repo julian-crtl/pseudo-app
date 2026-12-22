@@ -4,8 +4,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QPalette
+from PySide6.QtCore import QObject, QRectF, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QComboBox, QDialog,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
@@ -13,14 +13,14 @@ from PySide6.QtWidgets import (
     QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget)
 
-from . import __version__, engine
+from . import __version__, engine, pdf
 from .project import (FIRST, FULL, LAST, STYLE_CODE, STYLE_FAKE, ProjectStore, WrongPassword,
                       list_projects)
 from .resolver import Question, Resolver, german_date
 from .tables import NONE
 
 APP_NAME = "Pseudonymisierer"
-PAGES = ["start", "files", "columns", "suggestions", "review", "result"]
+PAGES = ["start", "files", "columns", "suggestions", "review", "preview", "result"]
 KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (FIRST, "Vorname"), (LAST, "Nachname")]
 
 STYLE = """
@@ -72,6 +72,7 @@ class Worker(QThread):
     done = Signal(object)
     failed = Signal(str)
     progress = Signal(int)
+    status = Signal(str)
 
     def __init__(self, parent: QObject, job):
         super().__init__(parent)
@@ -216,6 +217,77 @@ class DropArea(QFrame):
         self.dropped.emit([Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()])
 
 
+class PageView(QWidget):
+    """Eine PDF-Seite mit Balken; mit der Maus lassen sich eigene Balken ziehen."""
+    DPI = 110
+
+    def __init__(self):
+        super().__init__()
+        self.setMouseTracking(False)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.image, self.bars, self.manual = QImage(), [], []
+        self.start = self.current = None
+
+    def show_page(self, file: engine.SourceFile, number: int, bars: list) -> None:
+        data, width, height, stride = pdf.render(file.data, number, self.DPI)
+        self.image = QImage(data, width, height, stride, QImage.Format.Format_RGB888).copy()
+        self.bars, self.manual = bars, file.manual.setdefault(number, [])
+        self.start = self.current = None
+        self.setFixedSize(width, height)
+        self.update()
+
+    def _screen(self, rect) -> QRectF:
+        z = self.DPI / 72
+        return QRectF(rect[0] * z, rect[1] * z, (rect[2] - rect[0]) * z, (rect[3] - rect[1]) * z)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.drawImage(0, 0, self.image)
+        for rect, text, angle in self.bars:
+            area = self._screen(rect)
+            painter.fillRect(area, QColor("black"))
+            painter.save()
+            painter.translate(area.center())
+            painter.rotate(-angle)
+            wide, high = (area.height(), area.width()) if angle in (90, 270) else (area.width(), area.height())
+            font = painter.font()
+            font.setPixelSize(max(5, int(min(high * 0.75, 1.7 * wide / max(len(text), 1)))))
+            painter.setFont(font)
+            painter.setPen(QColor("white"))
+            painter.drawText(QRectF(-wide / 2, -high / 2, wide, high), Qt.AlignmentFlag.AlignCenter, text)
+            painter.restore()
+        for rect in self.manual:
+            painter.fillRect(self._screen(rect), QColor("#1a1a40"))
+        if self.start and self.current:
+            painter.setPen(QColor("#1f5fbf"))
+            painter.fillRect(QRectF(self.start, self.current).normalized(), QColor(31, 95, 191, 90))
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.start = self.current = event.position()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self.start:
+            self.current = event.position()
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if not self.start:
+            return
+        area = QRectF(self.start, event.position()).normalized() & QRectF(self.rect())
+        z = 72 / self.DPI
+        if area.width() > 5 and area.height() > 5:
+            self.manual.append((area.left() * z, area.top() * z, area.right() * z, area.bottom() * z))
+        else:                                   # nur geklickt: eigenen Balken entfernen
+            for rect in reversed(self.manual):
+                if self._screen(rect).contains(event.position()):
+                    self.manual.remove(rect)
+                    break
+        self.start = self.current = None
+        self.update()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -235,6 +307,7 @@ class MainWindow(QMainWindow):
         self._build_columns()
         self._build_suggestions()
         self._build_review()
+        self._build_preview()
         self._build_result()
         self.show_start()
 
@@ -271,6 +344,8 @@ class MainWindow(QMainWindow):
 
         if total:
             worker.progress.connect(self.busy.setValue)
+        worker.status.connect(self.busy.setLabelText)
+        self.worker = worker
         worker.done.connect(lambda result: (finish(), done(result)))
         worker.failed.connect(lambda msg: (finish(), QMessageBox.critical(
             self, "Fehler", f"Das hat leider nicht geklappt.\n\n{msg}")))
@@ -370,7 +445,7 @@ class MainWindow(QMainWindow):
         self.style_box.setEnabled(self.mode_do.isChecked())
         self.files_info.setText(
             f"{len(self.store.project.persons) if self.store else 0} bekannte Personen. "
-            "Unterstützt werden derzeit Excel (.xlsx, .xls), CSV und Word (.docx, .doc). "
+            "Unterstützt werden Excel (.xlsx, .xls), CSV, Word (.docx, .doc) und PDF. "
             "Die Originaldateien werden nie verändert.")
 
     def add_paths(self, inputs: list[Path]) -> None:
@@ -381,12 +456,11 @@ class MainWindow(QMainWindow):
         if other:
             names = "\n".join(p.name for p in other[:10]) + ("\n…" if len(other) > 10 else "")
             QMessageBox.information(self, "Nicht unterstützte Dateien",
-                                    "Diese Dateien werden NICHT verarbeitet (PDF folgt in einer "
-                                    f"späteren Version):\n\n{names}")
+                                    f"Diese Dateien werden NICHT verarbeitet:\n\n{names}")
 
     def pick_files(self) -> None:
         names, _ = QFileDialog.getOpenFileNames(self, "Dateien auswählen", "",
-                                                "Excel, CSV und Word (*.xlsx *.xls *.csv *.docx *.doc)")
+                                                "Excel, CSV, Word und PDF (*.xlsx *.xls *.csv *.docx *.doc *.pdf)")
         if names:
             self.add_paths([Path(n) for n in names])
 
@@ -422,7 +496,7 @@ class MainWindow(QMainWindow):
             files, errors = [], []
             for i, (path, relative) in enumerate(paths):
                 try:
-                    files.append(engine.load(path, relative, project))
+                    files.append(engine.load(path, relative, project, self.worker.status.emit))
                 except engine.FileProblem as e:
                     errors.append(engine.FileResult(path, error=str(e)))
                 progress(i + 1)
@@ -595,10 +669,11 @@ class MainWindow(QMainWindow):
 
     def _build_review(self) -> None:
         box, _, self.review_info = self._page("Namen prüfen", "")
+        self.review_next = button("", self.review_done, True)
         self.review = make_table(["Ersetzen", "Gefunden", "Person", "Pseudonym"], 0)
         box.addWidget(self.review, 1)
         box.addLayout(row(button("Zurück", self._back_from_review), None,
-                          button("Kopien speichern …", self.export, True)))
+                          self.review_next))
 
     def _back_from_review(self) -> None:
         self._go("suggestions") if self.scan.documents else self._go("columns")
@@ -620,9 +695,58 @@ class MainWindow(QMainWindow):
                 project.key_index().get(person.name.key, ())) > 1 and person.births else "")
             for c, text in enumerate((" | ".join(raws), shown, project.pseudonym(pid)), 1):
                 self.review.setItem(r, c, QTableWidgetItem(text))
+        self.review_next.setText("Weiter" if self._pdf_pages() else "Kopien speichern …")
         self.review_info.setText(f"{len(spellings)} Personen gefunden. Falls etwas kein Name ist "
                                  "(z. B. „Zwischensumme“), das Häkchen entfernen.")
         self._go("review")
+
+    def _unchecked(self) -> set[int]:
+        return {self.review.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in range(self.review.rowCount())
+                if self.review.item(r, 0).checkState() != Qt.CheckState.Checked}
+
+    def review_done(self) -> None:
+        if self._pdf_pages():
+            self.show_preview()
+        else:
+            self.export()
+
+    # ---- PDF-Vorschau ----------------------------------------------------
+    def _pdf_pages(self) -> list[tuple[engine.SourceFile, int]]:
+        return [(f, n) for f in self.files if f.is_pdf for n in range(pdf.page_count(f.data))]
+
+    def _build_preview(self) -> None:
+        box, _, self.preview_info = self._page("PDF-Seiten ansehen", "")
+        box.addWidget(label("Unterschriften, Stempel und Handschrift erkennt die App nicht. Bitte mit "
+                            "gedrückter Maustaste einen Balken darüberziehen. Ein Klick auf einen selbst "
+                            "gezogenen Balken entfernt ihn wieder.", "warn"))
+        self.page_view = PageView()
+        area = QScrollArea()
+        area.setWidget(self.page_view)
+        area.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.preview_area = area
+        box.addWidget(area, 1)
+        self.page_back = button("◀ Vorige Seite", lambda: self._turn(-1))
+        self.page_next = button("Nächste Seite ▶", lambda: self._turn(1))
+        box.addLayout(row(button("Zurück", lambda: self._go("review")), None, self.page_back, self.page_next,
+                          None, button("Kopien speichern …", self.export, True)))
+
+    def show_preview(self) -> None:
+        self.preview_pages, self.preview_at = self._pdf_pages(), 0
+        skip = self._unchecked()
+        self.preview_bars = {id(f): engine.preview_bars(self.scan, self.resolver.project, f, skip)
+                             for f in self.files if f.is_pdf}
+        self._turn(0)
+        self._go("preview")
+
+    def _turn(self, step: int) -> None:
+        self.preview_at += step
+        file, number = self.preview_pages[self.preview_at]
+        self.page_view.show_page(file, number, self.preview_bars[id(file)].get(number, []))
+        self.preview_area.verticalScrollBar().setValue(0)
+        self.page_back.setEnabled(self.preview_at > 0)
+        self.page_next.setEnabled(self.preview_at < len(self.preview_pages) - 1)
+        self.preview_info.setText(f"{file.relative} – Seite {number + 1}   "
+                                  f"({self.preview_at + 1} von {len(self.preview_pages)})")
 
     # ---- 5 Speichern -----------------------------------------------------
     def _choose_folder(self) -> Path | None:
@@ -644,9 +768,7 @@ class MainWindow(QMainWindow):
         if not folder:
             return
         resolver = self.resolver
-        off = {self.review.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in range(self.review.rowCount())
-               if self.review.item(r, 0).checkState() != Qt.CheckState.Checked}
-        resolver.exclude(off)
+        resolver.exclude(self._unchecked())
         resolver.project.last_output = str(folder)
         # Erst die Zuordnung sichern, dann Dateien schreiben: sonst wäre sie evtl. verloren.
         previous, self.store.project = self.store.project, resolver.project
@@ -755,9 +877,11 @@ def main() -> int:
     window.show()
     if "--selbsttest" in sys.argv:          # vom Build genutzt: funktioniert die fertige App wirklich?
         from .detect import detect
-        from .docx import Block
+        from .blocks import Block
         from .names import PhraseIndex
         app.processEvents()
         hits = detect([Block("", 0, "Gestern rief Sabine Köhler aus Bonn an.")], PhraseIndex())
-        return 0 if [h.raw for h in hits] == ["Sabine Köhler"] else 3
+        if [h.raw for h in hits] != ["Sabine Köhler"]:
+            return 3
+        return 0 if "Sabine Köhler" in pdf.self_test("Gestern rief Sabine Köhler aus Bonn an.") else 4
     return app.exec()

@@ -2,6 +2,7 @@
 __pycache__/
 .pytest_cache/
 build/
+pseudo_app/daten/*.traineddata
 dist/
 .DS_Store
 # Niemals echte Daten oder Projektdateien hochladen:
@@ -19,3 +20,5 @@ dist/
 !testdaten/04_namensvettern.xlsx
 !testdaten/05_brief.docx
 !testdaten/06_protokoll.docx
+!testdaten/07_rechnung.pdf
+!testdaten/08_scan.pdf

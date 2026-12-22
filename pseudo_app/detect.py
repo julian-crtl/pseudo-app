@@ -5,7 +5,9 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from .docx import Block
+from rapidfuzz.distance import Levenshtein
+
+from .blocks import Block
 from .lexicon import AFTER_TITLE_NOT_NAME, ROLE_WORDS, SURNAMES, first_name_gender
 from .names import (PhraseIndex, WORD, _PARTICLES, fold, is_placeholder, parse_name, split_people,
                     strip_titles)
@@ -21,6 +23,8 @@ _PAIR = re.compile(rf"(?<![\w-])(?P<name>{_CAP}(?:[ \u00a0]+{_PART})*[ \u00a0-]+
 _LABEL = re.compile(r"^\s*(?P<label>[^:\n\t]{3,40}):[ \t\u00a0]*(?P<value>[^\n\t;]+)")
 _GENDER_BEFORE = re.compile(r"\b(Herrn?|Hr\.|Frau|Fr\.)\s+(?:(?:Prof|Dr|Dipl|med|jur|rer|nat|phil)\S*\s+)*$")
 _ORG = re.compile(r"\s*(?:GmbH|AG|KG|OHG|GbR|UG|mbH|SE|e\.\s?V\.|&|Stiftung|Institut|Straße|Str\.|Platz)")
+
+_STREET = re.compile(r"(?:weg|platz|allee|gasse|ring|damm|ufer)$", re.I)
 
 CONTEXT = 38
 
@@ -56,6 +60,15 @@ def model():
     return de_core_news_lg.load(disable=["parser", "lemmatizer", "attribute_ruler"])
 
 
+def readable(text: str) -> float | None:
+    """Anteil echter Wörter (0–1), None bei zu wenig Text. Erkennt Zeichensalat."""
+    found = [w for w in re.findall(r"[^\W\d_]{3,}", text)]
+    if len(found) < 5:
+        return None
+    vocab = model().vocab
+    return sum(vocab.has_vector(w) or vocab.has_vector(w.lower()) for w in found) / len(found)
+
+
 class _Finder:
     """Sammelt überlappende Funde eines Absatzes; der verlässlichste gewinnt."""
 
@@ -78,9 +91,14 @@ class _Finder:
         piece = text[start:end]
         if piece.endswith(".") and not re.search(r"\b\w\.$", piece):
             end, piece = end - 1, piece[:-1]
-        if len(piece) < 2 or is_placeholder(piece) or any(c.isdigit() for c in piece) \
+        digits = sum(c.isdigit() for c in piece)
+        misread = self.block.ocr and digits * 3 <= len(piece)       # "Mü1ler"
+        if len(piece) < 2 or is_placeholder(piece) or digits and not misread \
                 or piece.lower() in ROLE_WORDS:
             return
+        if prio >= 2 and re.search(r"stra(?:ß|ss)e$|str\.?$", piece, re.I) \
+                or prio >= 2 and _STREET.search(piece) and re.match(r"\s+\d", text[end:]):
+            return                                                  # "Schäferstraße", "Lindenweg 3"
         before = _GENDER_BEFORE.search(text[:start])
         gender = "" if not before else "m" if before.group(1).startswith("H") else "f"
         self.found.append((prio, start - end, Hit(self.block, start, end, raw or piece, sure, kind, gender)))
@@ -188,6 +206,10 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
             proper = token is not None and token[0].pos_ == "PROPN"
             if word in parts:
                 f.add(m.start(), end, proper, 6)
+            elif f.block.ocr and len(word) >= 5 and any(
+                    abs(len(p) - len(word)) < 2 and Levenshtein.distance(p, word, score_cutoff=1) == 1
+                    for p in parts):
+                f.add(m.start(), end, False, 7)             # vermutlich nur falsch gelesen
             elif proper and m.group().lower() in SURNAMES and token[0].ent_type_ != "LOC":
                 f.add(m.start(), end, False, 7)
 

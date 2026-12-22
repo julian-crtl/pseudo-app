@@ -12,7 +12,7 @@ import openpyxl
 import xlrd
 from openpyxl.utils import get_column_letter
 
-from .names import fold, words
+from .names import fold, is_placeholder, words
 from .project import FIRST, FULL, LAST
 
 NONE = "none"
@@ -173,6 +173,49 @@ class Table:
             for col in self.columns:
                 if normalize_header(col.header) in ("name", "namen") and not col.note:
                     col.kind = LAST
+
+
+def name_cells(texts: list[list[str]]) -> dict[tuple[int, int], tuple[str, str | None]]:
+    """Namenszellen einer Tabelle in einem Dokument: (Zeile, Spalte) -> (Art, ganzer Name).
+
+    Erkennt Listen mit Kopfzeile ("Name | Ort") und Formulare ("Name: | Max Müller").
+    """
+    out: dict[tuple[int, int], tuple[str, str | None]] = {}
+    kinds_of_name = (FULL, FIRST, LAST)
+    if not texts:
+        return out
+
+    def mark(cells: dict[str, tuple[int, int]]) -> None:
+        """cells: Art -> Zelle, alle zu einer Person"""
+        text = lambda kind: texts[cells[kind][0]][cells[kind][1]].strip()
+        pair = FIRST in cells and LAST in cells and FULL not in cells
+        raw = f"{text(LAST)}, {text(FIRST)}" if pair else None
+        for kind, cell in cells.items():
+            out[cell] = (kind, raw)
+
+    def kinds_of(labels: list[str]) -> list[str | None]:
+        kinds = [classify_header(t) for t in labels]
+        if FIRST in kinds and LAST not in kinds:
+            kinds = [LAST if normalize_header(t) == "name" else k for t, k in zip(labels, kinds)]
+        return kinds
+
+    left = [r[0] if r else "" for r in texts]
+    is_list = sum(classify_header(t) is not None for t in texts[0]) >= 2
+    if not is_list and sum(classify_header(t) is not None for t in left) >= 2:      # Formular
+        person: dict[str, tuple[int, int]] = {}
+        for r, kind in enumerate(kinds_of(left)):
+            if kind in kinds_of_name and len(texts[r]) > 1 and not is_placeholder(texts[r][1]):
+                if kind in person:
+                    mark(person)
+                    person = {}
+                person[kind] = (r, 1)
+        mark(person)
+        return out
+    kinds = kinds_of(texts[0])                                          # Liste
+    for r, cells in enumerate(texts[1:], 1):
+        mark({k: (r, c) for c, (k, text) in enumerate(zip(kinds, cells))
+              if k in kinds_of_name and not is_placeholder(text)})
+    return out
 
 
 # ---- Lesen ---------------------------------------------------------------

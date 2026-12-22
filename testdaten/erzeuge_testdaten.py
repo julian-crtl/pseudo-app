@@ -1,6 +1,10 @@
-"""Erzeugt Test-Dateien für Excel und Word. Alle Namen und Daten sind frei erfunden."""
+"""Erzeugt Test-Dateien für Excel, Word und PDF. Alle Namen und Daten sind frei erfunden."""
+import io
 from datetime import date
 from pathlib import Path
+
+import numpy as np
+import pymupdf
 
 from docx import Document
 from openpyxl import Workbook
@@ -8,6 +12,7 @@ from openpyxl.chart import BarChart, Reference
 from openpyxl.comments import Comment
 from openpyxl.styles import Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
+from PIL import Image, ImageDraw, ImageFilter
 
 ORDNER = Path(__file__).parent
 
@@ -157,6 +162,72 @@ def protokoll():
     d.save(ORDNER / "06_protokoll.docx")
 
 
+def rechnung():
+    """Digitales PDF mit Tabelle, Formularfeld, Kommentar, Lesezeichen und Link."""
+    d = pymupdf.open()
+    s = d.new_page()
+    s.insert_htmlbox(pymupdf.Rect(60, 50, 535, 420), """<div style="font-family:sans-serif;font-size:11pt">
+<p>Frau<br>Ayşe Yılmaz<br>Schäferstraße 12<br>61348 Bad Homburg</p>
+<h2>Rechnung für Max Müller</h2><p>Sehr geehrte Frau Yılmaz,</p>
+<p>wie am Montag besprochen, übernimmt <b>Max Müller</b> die Kosten für den Kurs in Hamburg. Seine Kollegin Sabine
+Köhler hat die Teilnahme von Dr. Mohammed al-Farsi und Łukasz Kowalski schriftlich bestätigt. Herr Müller bittet
+darum, die Unterlagen direkt an max.mueller@example.com zu senden. Der Betrag von 1.250,00 € ist bis zum
+31.03.2024 fällig, danach fallen Gebühren der Deutschen Bank an.</p>
+<p>Mit freundlichen Grüßen</p><p>José García López</p></div>""")
+    zeilen = [("Teilnehmer", "Geburtsdatum", "Betrag"), ("Müller, Max", "12.05.1980", "500,00 €"),
+              ("Nguyễn Thị Lan", "14.06.1995", "500,00 €"), ("Tim Lang", "02.02.1990", "250,00 €")]
+    for z, zeile in enumerate(zeilen):
+        for sp, text in enumerate(zeile):
+            feld = pymupdf.Rect(60 + sp * 155, 440 + z * 22, 215 + sp * 155, 462 + z * 22)
+            s.draw_rect(feld, color=(.6, .6, .6), width=.5)
+            s.insert_htmlbox(feld + (4, 3, -4, 0), f'<span style="font-family:sans-serif;font-size:10pt">{text}</span>')
+    s.insert_text((60, 575), "Ansprechpartner:", fontsize=10)
+    w = pymupdf.Widget()
+    w.field_name, w.field_type, w.field_value = "Ansprechpartner", pymupdf.PDF_WIDGET_TYPE_TEXT, "Julia Hoffmann"
+    w.rect, w.text_fontsize = pymupdf.Rect(150, 562, 330, 580), 10
+    s.add_widget(w)
+    s.add_text_annot((500, 60), "Bitte mit Sabine Köhler klären.").set_info(title="Peter Wagner")
+    ziel = s.search_for("max.mueller@example.com")[0]
+    s.insert_link({"kind": pymupdf.LINK_URI, "from": ziel, "uri": "mailto:max.mueller@example.com"})
+    d.set_toc([[1, "Rechnung Max Müller", 1]])
+    d.set_metadata({"title": "Rechnung Max Müller", "author": "Sabine Köhler"})
+    d.save(ORDNER / "07_rechnung.pdf", garbage=3, deflate=True)
+
+
+def scan():
+    """Nachgeahmter Scan: schief, verrauscht, mit Unterschrift. Seite 2 liegt quer."""
+    seiten = ["""<p>Peter Wagner<br>Lindenweg 3<br>50667 Köln</p><h2>Kündigung</h2>
+<p>Sehr geehrte Frau Hoffmann,</p><p>hiermit kündige ich meinen Vertrag zum Ende des Jahres. Meine Frau Eva Wagner
+und mein Nachbar Thomas Weber haben die Kündigung als Zeugen gelesen. Bitte senden Sie die Bestätigung an meine
+Adresse in Köln. Herr Weber steht für Rückfragen zur Verfügung.</p><p>Mit freundlichen Grüßen</p>
+<p style="margin-top:60pt">Peter Wagner</p>""",
+              """<h2>Anlage</h2><p>Die Übergabe der Schlüssel erfolgte am Freitag durch Julia Hoffmann an Thomas Weber.
+Der Zustand der Wohnung wurde gemeinsam geprüft und in Ordnung befunden.</p>"""]
+    aus, zufall = pymupdf.open(), np.random.default_rng(1)
+    for nr, html in enumerate(seiten):
+        d = pymupdf.open()
+        s = d.new_page()
+        s.insert_htmlbox(pymupdf.Rect(65, 70, 530, 700),
+                         f'<div style="font-family:serif;font-size:12pt">{html}</div>')
+        pix = s.get_pixmap(dpi=200, colorspace="gray")
+        bild = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+        if nr == 0:                             # Unterschrift als Kringel
+            x, y = 200, 1010
+            punkte = [(x + i * 6, y + 28 * np.sin(i / 2.1) * np.cos(i / 9)) for i in range(60)]
+            ImageDraw.Draw(bild).line(punkte, fill=60, width=4)
+        bild = bild.rotate(0.9, fillcolor=250, resample=Image.BICUBIC).filter(ImageFilter.GaussianBlur(.6))
+        punkte = np.asarray(bild).astype(int) + zufall.normal(0, 14, (bild.height, bild.width)).astype(int)
+        bild = Image.fromarray(punkte.clip(0, 255).astype("uint8"))
+        breite, hoehe = s.rect.width, s.rect.height
+        if nr == 1:
+            bild, breite, hoehe = bild.rotate(90, expand=True), hoehe, breite
+        puffer = io.BytesIO()
+        bild.save(puffer, "JPEG", quality=70)
+        q = aus.new_page(width=breite, height=hoehe)
+        q.insert_image(q.rect, stream=puffer.getvalue())
+    aus.save(ORDNER / "08_scan.pdf", garbage=3, deflate=True)
+
+
 if __name__ == "__main__":
     kunden()
     schreibweisen()
@@ -164,4 +235,6 @@ if __name__ == "__main__":
     namensvettern()
     brief()
     protokoll()
+    rechnung()
+    scan()
     print("Testdateien erzeugt in", ORDNER)

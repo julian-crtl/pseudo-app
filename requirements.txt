@@ -6,5 +6,8 @@ cryptography==51.0.1
 rapidfuzz==4.0.1
 spacy==3.8.21
 gender-guesser==0.4.0
+# Ab 2.0 verschiebt pymupdf beim Schwärzen den übrigen Text der Zeile (siehe tests/test_pdf.py)
+pymupdf==1.28.2
+numpy
 de_core_news_lg @ https://github.com/explosion/spacy-models/releases/download/de_core_news_lg-3.8.0/de_core_news_lg-3.8.0-py3-none-any.whl
 pywin32; sys_platform == "win32"

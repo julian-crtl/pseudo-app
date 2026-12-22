@@ -5,7 +5,8 @@ from pathlib import Path
 
 import openpyxl
 import pytest
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QPoint, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from pseudo_app import ui
@@ -13,7 +14,7 @@ from pseudo_app import ui
 from conftest import TESTDATEN
 
 FILES = ["01_kunden_einfach.xlsx", "02_mitarbeiter_schreibweisen_Max_Müller.xlsx",
-         "03_teilnehmer_international.xlsx", "05_brief.docx", "06_protokoll.docx"]
+         "03_teilnehmer_international.xlsx", "05_brief.docx", "06_protokoll.docx", "08_scan.pdf"]
 SHOTS = os.environ.get("PSEUDO_SHOTS")
 
 
@@ -60,7 +61,7 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     w.new_project()
     assert w.stack.currentIndex() == 1
     w.add_paths(sorted(TESTDATEN / n for n in FILES))
-    assert w.file_list.count() == 5
+    assert w.file_list.count() == 6
     shot(w, "1_dateien")
     w.analyze()
     wait_for(app, lambda: w.stack.currentIndex() == 2)
@@ -89,17 +90,32 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     w.suggestions_done()
     wait_for(app, lambda: w.stack.currentIndex() == 4)
     timer.stop()
-    assert len(questions) >= 3 and w.review.rowCount() == 19
+    assert len(questions) >= 3 and w.review.rowCount() == 21
     assert "koch" in w.resolver.project.ignored
     shot(w, "4_pruefen")
     out = tmp_path / "aus"
     out.mkdir()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(out))
+    w.review_done()                                      # PDF dabei: erst die Vorschau
+    assert w.stack.currentIndex() == 5
+    view = w.page_view
+    assert len(view.bars) == 5
+    for a, b in (((90, 400), (360, 500)), ((400, 600), (450, 640))):
+        QTest.mousePress(view, ui.Qt.MouseButton.LeftButton, pos=QPoint(*a))
+        QTest.mouseMove(view, QPoint(*b))
+        QTest.mouseRelease(view, ui.Qt.MouseButton.LeftButton, pos=QPoint(*b))
+    QTest.mouseClick(view, ui.Qt.MouseButton.LeftButton, pos=QPoint(420, 620))
+    assert len(view.manual) == 1                         # zweiter Balken wieder entfernt
+    shot(w, "4_vorschau")
+    w._turn(1)
+    assert not w.page_next.isEnabled() and not view.manual
+    w._turn(-1)
+    assert len(view.manual) == 1
     w.export()
-    wait_for(app, lambda: w.stack.currentIndex() == 5)
+    wait_for(app, lambda: w.stack.currentIndex() == 6)
     shot(w, "5_ergebnis")
     done = sorted(out.iterdir())
-    assert len(done) == 5
+    assert len(done) == 6
     assert openpyxl.load_workbook(done[0]).worksheets[0]["A2"].value == "Person_001"
 
     # Projekt schließen, mit Passwort öffnen, zurückübersetzen
@@ -112,14 +128,14 @@ def test_whole_flow(window, tmp_path, monkeypatch):
 
     QTimer.singleShot(50, password)
     w.open_project()
-    assert len(w.store.project.persons) == 19
+    assert len(w.store.project.persons) == 21
     w.mode_undo.setChecked(True)
     w.add_paths([done[0]])
     back = tmp_path / "zurueck"
     back.mkdir()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(back))
     w.analyze()
-    wait_for(app, lambda: w.stack.currentIndex() == 5)
+    wait_for(app, lambda: w.stack.currentIndex() == 6)
     assert openpyxl.load_workbook(next(back.iterdir())).worksheets[0]["A2"].value == "Max Müller"
 
 
