@@ -178,6 +178,7 @@ def test_old_project_file_still_opens():
     def old(p):
         d = original(p)
         d.pop("decisions")
+        d.pop("files")
         for x in d["persons"].values():
             x.pop("births")
         return d

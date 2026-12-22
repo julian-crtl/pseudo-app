@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from . import fakenames
+from .history import FileRecord
 from .lexicon import first_name_gender
 from .names import ParsedName, PhraseIndex, fold, parse_name
 
@@ -63,6 +64,7 @@ class Project:
     ignored: list[str] = field(default_factory=list)            # Schlüssel, die keine Namen sind
     column_rules: dict[str, str] = field(default_factory=dict)  # gemerkte Spaltenentscheidungen
     decisions: dict[str, list[int]] = field(default_factory=dict)   # Schlüssel -> [gewählt, Alternativen]
+    files: dict[str, FileRecord] = field(default_factory=dict)      # Dateiliste mit Stand
     last_output: str = ""
 
     # ---- Personen -------------------------------------------------------
@@ -232,6 +234,7 @@ class ProjectStore:
             raise WrongPassword from None
         data = json.loads(plain)
         data["persons"] = {int(k): Person(**v) for k, v in data["persons"].items()}
+        data["files"] = {k: FileRecord(**v) for k, v in data.get("files", {}).items()}
         return cls(path, Project(**data), key, head)
 
     @staticmethod

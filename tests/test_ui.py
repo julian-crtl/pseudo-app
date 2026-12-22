@@ -42,6 +42,10 @@ def window(monkeypatch):
     w.close()
 
 
+def states(w):
+    return [w.file_table.item(r, 2).text() for r in range(w.file_table.rowCount())]
+
+
 def test_whole_flow(window, tmp_path, monkeypatch):
     app, w = window
     questions = []
@@ -61,7 +65,8 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     w.new_project()
     assert w.stack.currentIndex() == 1
     w.add_paths(sorted(TESTDATEN / n for n in FILES))
-    assert w.file_list.count() == 6
+    assert w.file_table.rowCount() == 6 and states(w) == ["Noch offen"] * 6
+    assert w.next_button.text() == "6 Dateien pseudonymisieren"
     shot(w, "1_dateien")
     w.analyze()
     wait_for(app, lambda: w.stack.currentIndex() == 2)
@@ -119,6 +124,11 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     assert openpyxl.load_workbook(done[0]).worksheets[0]["A2"].value == "Person_001"
 
     # Projekt schließen, mit Passwort öffnen, zurückübersetzen
+    w.show_files()
+    assert states(w) == ["Pseudonymisiert"] * 6 and not w.next_button.isEnabled()
+    shot(w, "6_dateiliste")
+    w.add_paths([out])                                  # eigene Kopien kommen nicht in die Liste
+    assert w.file_table.rowCount() == 6
     w.show_start()
 
     def password():
@@ -129,12 +139,19 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     QTimer.singleShot(50, password)
     w.open_project()
     assert len(w.store.project.persons) == 21
-    w.mode_undo.setChecked(True)
-    w.add_paths([done[0]])
+    w.show_files()
+    assert states(w) == ["Pseudonymisiert"] * 6         # Stand ist gespeichert
+
+    def choose():
+        d = QApplication.activeModalWidget()
+        d.add([done[0]])
+        d.accept()
+
+    QTimer.singleShot(50, choose)
     back = tmp_path / "zurueck"
     back.mkdir()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(back))
-    w.analyze()
+    w.restore_files()
     wait_for(app, lambda: w.stack.currentIndex() == 6)
     assert openpyxl.load_workbook(next(back.iterdir())).worksheets[0]["A2"].value == "Max Müller"
 

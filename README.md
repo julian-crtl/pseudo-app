@@ -9,6 +9,8 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
 
 ## Gut zu wissen
 - Originale werden nie verändert, es entstehen immer Kopien.
+- Jedes Projekt merkt sich seine Dateien samt Stand (offen, pseudonymisiert, Original geändert …). Die Liste liegt
+  verschlüsselt in der Projektdatei.
 - Die Zuordnung liegt verschlüsselt unter `%LOCALAPPDATA%\Pseudonymisierer` (mit `.bak`-Kopie des
   vorherigen Stands). **Dieser Ordner sollte gesichert werden; ohne Passwort ist er wertlos.**
 - Ersetzt werden nur Namen. Geburtsdatum, Geschlecht usw. bleiben stehen und können Personen

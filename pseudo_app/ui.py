@@ -13,13 +13,16 @@ from PySide6.QtWidgets import (
     QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget)
 
-from . import __version__, engine, pdf
+from . import __version__, engine, history, pdf
 from .project import (FIRST, FULL, LAST, STYLE_CODE, STYLE_FAKE, ProjectStore, WrongPassword,
                       list_projects)
 from .resolver import Question, Resolver, german_date
 from .tables import NONE
 
 APP_NAME = "Pseudonymisierer"
+STATE_COLORS = {history.DONE: "#dff3e3", history.OPEN: "#eef0f3", history.CHANGED: "#fff4d6",
+                history.NO_COPY: "#fff4d6", history.NO_SOURCE: "#eef0f3", history.LEAK: "#fbdcdc",
+                history.FAILED: "#fbdcdc"}
 PAGES = ["start", "files", "columns", "suggestions", "review", "preview", "result"]
 KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (FIRST, "Vorname"), (LAST, "Nachname")]
 
@@ -217,6 +220,41 @@ class DropArea(QFrame):
         self.dropped.emit([Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()])
 
 
+class RestoreDialog(QDialog):
+    """Pseudonymisierte Dateien auswählen, die wieder echte Namen bekommen sollen."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Echte Namen wiederherstellen")
+        self.setMinimumSize(560, 420)
+        self.paths: list[tuple[Path, Path]] = []
+        drop = DropArea()
+        drop.dropped.connect(self.add)
+        self.list = QListWidget()
+        self.ok = button("Weiter", self.accept, True)
+        self.ok.setEnabled(False)
+        box = QVBoxLayout(self)
+        box.addWidget(label("Welche pseudonymisierten Dateien sollen wieder echte Namen bekommen? Es entsteht "
+                            "eine neue Kopie. Geschwärzte PDFs lassen sich nicht zurückübersetzen."))
+        box.addWidget(drop)
+        box.addLayout(row(button("Dateien auswählen …", self.pick), None))
+        box.addWidget(self.list, 1)
+        box.addLayout(row(None, button("Abbrechen", self.reject), self.ok))
+
+    def add(self, inputs: list[Path]) -> None:
+        good, _ = engine.collect_paths(inputs)
+        known = {p for p, _ in self.paths}
+        self.paths += [(p, r) for p, r in good if p not in known]
+        self.list.clear()
+        self.list.addItems([str(r) for _, r in self.paths])
+        self.ok.setEnabled(bool(self.paths))
+
+    def pick(self) -> None:
+        names, _ = QFileDialog.getOpenFileNames(self, "Dateien auswählen", "",
+                                                "Excel, CSV und Word (*.xlsx *.xls *.csv *.docx *.doc)")
+        self.add([Path(n) for n in names])
+
+
 class PageView(QWidget):
     """Eine PDF-Seite mit Balken; mit der Maus lassen sich eigene Balken ziehen."""
     DPI = 110
@@ -368,7 +406,7 @@ class MainWindow(QMainWindow):
 
     def show_start(self) -> None:
         self.store, self.files, self.scan, self.resolver = None, [], None, None
-        self.paths = []
+        self.paths, self.restoring = [], False
         self.project_list.clear()
         for name, path in list_projects():
             item = QListWidgetItem(name)
@@ -412,51 +450,122 @@ class MainWindow(QMainWindow):
     # ---- 2 Dateien -------------------------------------------------------
     def _build_files(self) -> None:
         box, self.files_title, self.files_info = self._page("", "")
-        self.mode_do = QRadioButton("Namen durch Pseudonyme ersetzen")
-        self.mode_undo = QRadioButton("Echte Namen wiederherstellen")
-        self.mode_do.setChecked(True)
-        self.mode_do.toggled.connect(lambda _: self._update_files())
         self.style_box = style_combo()
-        box.addLayout(row(self.mode_do, self.mode_undo, None, label("Pseudonyme:", wrap=False), self.style_box))
+        box.addLayout(row(button("Bekannte Namen …", self.show_names),
+                          button("Echte Namen wiederherstellen …", self.restore_files), None,
+                          label("Pseudonyme:", wrap=False), self.style_box))
         drop = DropArea()
+        drop.setMinimumHeight(90)
         drop.dropped.connect(self.add_paths)
         box.addWidget(drop)
         box.addLayout(row(button("Dateien auswählen …", self.pick_files),
-                          button("Ordner auswählen …", self.pick_folder), None,
-                          button("Liste leeren", self.clear_paths)))
-        self.file_list = QListWidget()
-        box.addWidget(self.file_list, 1)
-        self.next_button = button("Weiter", self.analyze, True)
-        box.addLayout(row(button("Projekt schließen", self.show_start),
-                          button("Bekannte Namen …", self.show_names), None, self.next_button))
+                          button("Ordner auswählen …", self.pick_folder), None))
+        self.file_table = make_table(["Auswahl", "Datei", "Status", "Personen", "Zuletzt verarbeitet"], 0)
+        self.file_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.file_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.file_table.itemChanged.connect(lambda _: self._count_chosen())
+        self.file_table.itemSelectionChanged.connect(self._update_actions)
+        self.file_table.itemDoubleClicked.connect(lambda _: self.open_copy())
+        box.addWidget(self.file_table, 1)
+        self.copy_button = button("Kopie öffnen", self.open_copy)
+        self.reveal_button = button("Ordner der Kopie zeigen", self.reveal_copy)
+        self.remove_button = button("Aus Liste entfernen", self.remove_files)
+        box.addLayout(row(self.copy_button, self.reveal_button, self.remove_button, None))
+        self.next_button = button("", self.analyze, True)
+        box.addLayout(row(button("Projekt schließen", self.show_start), None, self.next_button))
 
     def show_files(self) -> None:
-        self.paths = []
         self.files_title.setText(f"Projekt „{self.store.project.name}“")
         self.style_box.setCurrentIndex(self.style_box.findData(self.store.project.style))
-        self.mode_do.setChecked(True)
         self._update_files()
         self._go("files")
 
     def _update_files(self) -> None:
-        self.file_list.clear()
-        self.file_list.addItems([str(rel) for _, rel in self.paths])
-        self.next_button.setEnabled(bool(self.paths))
-        self.style_box.setEnabled(self.mode_do.isChecked())
+        """Dateiliste mit aktuellem Stand; wartende Dateien sind schon angekreuzt."""
+        records = self.store.project.files
+        states = {k: r.state() for k, r in records.items()}
+        self.file_table.blockSignals(True)
+        self.file_table.setRowCount(len(records))
+        for r, (key, entry) in enumerate(records.items()):
+            state = states[key]
+            self.file_table.setItem(r, 0, check_item(state in history.PENDING, key,
+                                                     enabled=state != history.NO_SOURCE))
+            for c, text in enumerate((entry.relative, history.LABELS[state],
+                                      str(entry.persons) if entry.done_at else "–", entry.when or "–"), 1):
+                item = QTableWidgetItem(text)
+                item.setToolTip(entry.problem or entry.source)
+                if c == 2:
+                    item.setBackground(QColor(STATE_COLORS[state]))
+                self.file_table.setItem(r, c, item)
+        self.file_table.blockSignals(False)
+        done = sum(1 for s in states.values() if s == history.DONE)
+        count = f"{done} von {len(records)} Dateien fertig, " if records else ""
         self.files_info.setText(
-            f"{len(self.store.project.persons) if self.store else 0} bekannte Personen. "
-            "Unterstützt werden Excel (.xlsx, .xls), CSV, Word (.docx, .doc) und PDF. "
-            "Die Originaldateien werden nie verändert.")
+            f"{count}{len(self.store.project.persons)} bekannte Personen. Unterstützt werden Excel, CSV, "
+            "Word und PDF. Die Originaldateien werden nie verändert.")
+        self._count_chosen()
+        self._update_actions()
+
+    def _chosen(self) -> list[str]:
+        return [self.file_table.item(r, 0).data(Qt.ItemDataRole.UserRole)
+                for r in range(self.file_table.rowCount())
+                if self.file_table.item(r, 0).flags() & Qt.ItemFlag.ItemIsEnabled
+                and self.file_table.item(r, 0).checkState() == Qt.CheckState.Checked]
+
+    def _count_chosen(self) -> None:
+        count = len(self._chosen())
+        self.next_button.setEnabled(count > 0)
+        self.next_button.setText("Keine Datei ausgewählt" if not count else
+                                 "1 Datei pseudonymisieren" if count == 1 else f"{count} Dateien pseudonymisieren")
+
+    def _selected(self) -> list[str]:
+        rows = sorted({i.row() for i in self.file_table.selectedIndexes()})
+        return [self.file_table.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in rows]
+
+    def _update_actions(self) -> None:
+        picked = [self.store.project.files[k] for k in self._selected()] if self.store else []
+        has_copy = len(picked) == 1 and bool(picked[0].target) and Path(picked[0].target).exists()
+        self.copy_button.setEnabled(has_copy)
+        self.reveal_button.setEnabled(has_copy)
+        self.remove_button.setEnabled(bool(picked))
+
+    def open_copy(self) -> None:
+        if self.copy_button.isEnabled():
+            target = self.store.project.files[self._selected()[0]].target
+            QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+
+    def reveal_copy(self) -> None:
+        target = Path(self.store.project.files[self._selected()[0]].target)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.parent)))
+
+    def remove_files(self) -> None:
+        """Nur aus der Liste. Original, Kopie und bekannte Namen bleiben erhalten."""
+        for key in self._selected():
+            self.store.project.files.pop(key, None)
+        self._save_list()
+        self._update_files()
+
+    def _save_list(self) -> None:
+        try:
+            self.store.save()
+        except OSError as e:
+            QMessageBox.warning(self, "Dateiliste", "Die Dateiliste konnte nicht gespeichert werden: "
+                                                    f"{e.strerror}")
 
     def add_paths(self, inputs: list[Path]) -> None:
         good, other = engine.collect_paths(inputs)
-        known = {p.resolve() for p, _ in self.paths}
-        self.paths += [(p, r) for p, r in good if p.resolve() not in known]
+        if history.add(self.store.project.files, good):
+            self._save_list()
         self._update_files()
         if other:
             names = "\n".join(p.name for p in other[:10]) + ("\n…" if len(other) > 10 else "")
             QMessageBox.information(self, "Nicht unterstützte Dateien",
                                     f"Diese Dateien werden NICHT verarbeitet:\n\n{names}")
+
+    def restore_files(self) -> None:
+        dialog = RestoreDialog(self)
+        if dialog.exec():
+            self._read_files(dialog.paths, restoring=True)
 
     def pick_files(self) -> None:
         names, _ = QFileDialog.getOpenFileNames(self, "Dateien auswählen", "",
@@ -468,10 +577,6 @@ class MainWindow(QMainWindow):
         name = QFileDialog.getExistingDirectory(self, "Ordner auswählen")
         if name:
             self.add_paths([Path(name)])
-
-    def clear_paths(self) -> None:
-        self.paths = []
-        self._update_files()
 
     def show_names(self) -> None:
         dialog = QDialog(self)
@@ -490,7 +595,12 @@ class MainWindow(QMainWindow):
 
     # ---- 3 Spalten -------------------------------------------------------
     def analyze(self) -> None:
-        project, paths = self.store.project, list(self.paths)
+        records = [self.store.project.files[k] for k in self._chosen()]
+        self._read_files([(Path(r.source), Path(r.relative)) for r in records], restoring=False)
+
+    def _read_files(self, paths: list[tuple[Path, Path]], restoring: bool) -> None:
+        self.paths, self.restoring = paths, restoring
+        project = self.store.project
 
         def job(progress):
             files, errors = [], []
@@ -506,9 +616,13 @@ class MainWindow(QMainWindow):
 
     def _analyzed(self, result) -> None:
         self.files, self.load_errors = result
+        for file in self.files:                 # früher gezogene Balken bei unverändertem PDF
+            entry = self.store.project.files.get(history.key(file.path))
+            if file.is_pdf and entry and entry.digest == file.digest:
+                file.manual = {int(n): [tuple(r) for r in bars] for n, bars in entry.manual.items()}
         if not self.files:
-            self.show_result(self.load_errors)
-        elif self.mode_undo.isChecked():
+            self._finished([])
+        elif self.restoring:
             self._export_restore()
         elif any(f.tables for f in self.files):
             self.show_columns()
@@ -780,7 +894,16 @@ class MainWindow(QMainWindow):
             return
         self._run("Kopien werden geschrieben …",
                   lambda progress: engine.pseudonymize(self.scan, resolver.project, folder, progress),
-                  lambda results: self.show_result(self.load_errors + results, folder), len(self.files))
+                  lambda results: self._finished(results, folder), len(self.files))
+
+    def _finished(self, results: list[engine.FileResult], folder: Path | None = None) -> None:
+        """Stand jeder Datei im Projekt festhalten, dann Ergebnis zeigen."""
+        if not self.restoring:
+            read = {history.key(f.path): f for f in self.files}
+            for result in self.load_errors + results:
+                history.record(self.store.project.files, result, read.get(history.key(result.source)))
+            self._save_list()
+        self.show_result(self.load_errors + results, folder)
 
     def _export_restore(self) -> None:
         folder = self._choose_folder()
@@ -796,7 +919,7 @@ class MainWindow(QMainWindow):
         self.result_tree.setWordWrap(True)
         box.addWidget(self.result_tree, 1)
         self.folder_button = button("Ordner öffnen", self.open_folder)
-        box.addLayout(row(button("Weitere Dateien", self.show_files), None, self.folder_button,
+        box.addLayout(row(button("Zur Dateiliste", self.show_files), None, self.folder_button,
                           button("Fertig", self.show_start, True)))
 
     def open_folder(self) -> None:
@@ -828,7 +951,7 @@ class MainWindow(QMainWindow):
         self.result_title.setText("Fertig" if not problems else "Fertig – bitte Hinweise ansehen")
         self.result_info.setText("Bitte die Kopien vor dem Weitergeben kurz ansehen. Ersetzt werden nur "
                                  "Namen – Geburtsdatum, Geschlecht, Adressen usw. bleiben stehen."
-                                 if self.mode_do.isChecked() else
+                                 if not self.restoring else
                                  "Diese Dateien enthalten wieder echte Namen.")
         self._go("result")
 
@@ -850,7 +973,7 @@ def make_table(headers: list[str], rows: int) -> QTableWidget:
     table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
     header = table.horizontalHeader()
     header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-    if headers[0] == "Ersetzen":
+    if headers[0] in ("Ersetzen", "Auswahl"):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
     return table
 
