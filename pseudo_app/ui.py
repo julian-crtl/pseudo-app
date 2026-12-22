@@ -1,74 +1,29 @@
-"""Bedienoberfläche: Projekt -> Dateien -> Spalten -> Rückfragen -> Prüfen -> Ergebnis."""
+"""Hauptfenster: Projekt -> Dateien -> Spalten -> Vorschläge -> Namen -> PDF -> Ergebnis."""
 from __future__ import annotations
 
 import sys
+from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRectF, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPalette
+from PySide6.QtCore import QObject, QSize, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QButtonGroup, QComboBox, QDialog,
-    QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QPushButton, QRadioButton,
-    QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout, QWidget)
+    QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLineEdit,
+    QListWidget, QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QStackedWidget,
+    QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import __version__, engine, history, pdf
-from .project import (FIRST, FULL, LAST, STYLE_CODE, STYLE_FAKE, ProjectStore, WrongPassword,
-                      list_projects)
-from .resolver import Question, Resolver, german_date
+from . import __version__, engine, history, pdf, theme
+from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, list_projects
+from .resolver import Resolver, german_date
 from .tables import NONE
+from .widgets import (
+    DropArea, FileImage, NameRow, NewProjectDialog, PageView, PasswordDialog, QuestionDialog, RestoreDialog,
+    add_row, ask, button, check_item, label, make_table, row, style_combo, tool)
 
 APP_NAME = "Pseudonymisierer"
-STATE_COLORS = {history.DONE: "#dff3e3", history.OPEN: "#eef0f3", history.CHANGED: "#fff4d6",
-                history.NO_COPY: "#fff4d6", history.NO_SOURCE: "#eef0f3", history.LEAK: "#fbdcdc",
-                history.FAILED: "#fbdcdc"}
 PAGES = ["start", "files", "columns", "suggestions", "review", "preview", "result"]
 KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (FIRST, "Vorname"), (LAST, "Nachname")]
-
-STYLE = """
-* { font-size: 14px; }
-QMainWindow, QDialog, QStackedWidget, QScrollArea, #page { background: #f5f6f8; }
-QLabel#title { font-size: 24px; font-weight: 600; color: #1d2733; }
-QLabel#info { color: #55616e; }
-QLabel#warn { background: #fff4d6; border: 1px solid #e8cf8a; border-radius: 6px; padding: 10px; color: #5b4500; }
-QPushButton { padding: 9px 18px; border: 1px solid #c3cad2; border-radius: 6px; background: white; color: #1d2733; }
-QPushButton:hover { background: #eef2f7; }
-QPushButton:disabled { color: #a4acb5; background: #f0f1f3; }
-QPushButton#primary { background: #1f5fbf; border-color: #1f5fbf; color: white; font-weight: 600; }
-QPushButton#primary:hover { background: #194f9f; }
-QPushButton#primary:disabled { background: #a9bedd; border-color: #a9bedd; }
-QFrame#drop { border: 2px dashed #8fa6c4; border-radius: 10px; background: white; }
-QFrame#drop[active="true"] { border-color: #1f5fbf; background: #eaf2ff; }
-QListWidget, QTreeWidget, QTableWidget { background: white; border: 1px solid #d5dae0; border-radius: 6px; }
-QListWidget::item { padding: 8px; }
-QComboBox { min-height: 28px; }
-QLineEdit { padding: 6px; border: 1px solid #c3cad2; border-radius: 5px; background: white; }
-"""
-
-
-def label(text: str, name: str = "", wrap: bool = True) -> QLabel:
-    w = QLabel(text)
-    w.setObjectName(name)
-    w.setWordWrap(wrap)
-    w.setTextFormat(Qt.TextFormat.PlainText)
-    return w
-
-
-def button(text: str, slot, primary: bool = False) -> QPushButton:
-    b = QPushButton(text)
-    if primary:
-        b.setObjectName("primary")
-        b.setDefault(True)
-    b.clicked.connect(lambda: slot())
-    return b
-
-
-def row(*items) -> QHBoxLayout:
-    box = QHBoxLayout()
-    for item in items:
-        box.addStretch() if item is None else box.addWidget(item)
-    return box
+FILE_FILTER = "Excel, CSV, Word und PDF (*.xlsx *.xls *.csv *.docx *.doc *.pdf)"
 
 
 class Worker(QThread):
@@ -90,280 +45,95 @@ class Worker(QThread):
             self.done.emit(result)
 
 
-class PasswordDialog(QDialog):
-    def __init__(self, parent, project_name: str):
-        super().__init__(parent)
-        self.setWindowTitle("Projekt öffnen")
-        self.edit = QLineEdit(echoMode=QLineEdit.EchoMode.Password)
-        self.edit.setMinimumWidth(320)
-        box = QVBoxLayout(self)
-        box.addWidget(label(f"Passwort für „{project_name}“:"))
-        box.addWidget(self.edit)
-        box.addLayout(row(None, button("Abbrechen", self.reject), button("Öffnen", self.accept, True)))
+class Page(QWidget):
+    """Seite mit Kopf, Inhalt und Fußleiste."""
 
-
-class NewProjectDialog(QDialog):
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setWindowTitle("Neues Projekt")
-        self.setMinimumWidth(520)
-        self.name = QLineEdit(placeholderText="z. B. Geschäft1 oder Privat")
-        self.pw1 = QLineEdit(echoMode=QLineEdit.EchoMode.Password)
-        self.pw2 = QLineEdit(echoMode=QLineEdit.EchoMode.Password)
-        self.style_box = style_combo()
-        self.error = label("", "warn")
-        self.error.hide()
-        form = QFormLayout()
-        form.addRow("Projektname", self.name)
-        form.addRow("Passwort", self.pw1)
-        form.addRow("Passwort wiederholen", self.pw2)
-        form.addRow("Pseudonyme", self.style_box)
-        box = QVBoxLayout(self)
-        box.addLayout(form)
-        box.addWidget(label("Wichtig: Das Passwort bitte sicher aufbewahren. Ohne Passwort lassen "
-                            "sich die echten Namen nicht wiederherstellen – auch nicht vom "
-                            "Entwickler.", "warn"))
-        box.addWidget(self.error)
-        box.addLayout(row(None, button("Abbrechen", self.reject), button("Anlegen", self.check, True)))
-
-    def check(self) -> None:
-        name = self.name.text().strip()
-        problem = ""
-        if not name:
-            problem = "Bitte einen Projektnamen eingeben."
-        elif name.casefold() in {n.casefold() for n, _ in list_projects()}:
-            problem = "Ein Projekt mit diesem Namen gibt es schon."
-        elif len(self.pw1.text()) < 8:
-            problem = "Das Passwort muss mindestens 8 Zeichen lang sein."
-        elif self.pw1.text() != self.pw2.text():
-            problem = "Die beiden Passwörter stimmen nicht überein."
-        if problem:
-            self.error.setText(problem)
-            self.error.show()
-        else:
-            self.accept()
-
-
-def style_combo(current: str = STYLE_CODE) -> QComboBox:
-    box = QComboBox()
-    box.addItem("Nummern (Person_001)", STYLE_CODE)
-    box.addItem("Realistische Ersatznamen (Clara Winterfeld)", STYLE_FAKE)
-    box.setCurrentIndex(box.findData(current))
-    return box
-
-
-class QuestionDialog(QDialog):
-    """Eine Rückfrage: Ist das dieselbe Person?"""
-
-    def __init__(self, parent, question: Question):
-        super().__init__(parent)
-        self.setWindowTitle("Rückfrage")
-        self.setMinimumWidth(560)
-        self.choice: int | None = None
-        self.group = QButtonGroup(self)
-        box = QVBoxLayout(self)
-        box.addWidget(label(f"Wer ist „{question.raw}“?", "title"))
-        box.addWidget(label(question.text, "info"))
-        area, inner = QScrollArea(), QWidget()
-        inner.setObjectName("page")
-        options = QVBoxLayout(inner)
-        for person, reason in question.candidates:
-            option = QRadioButton(f"Dieselbe Person wie „{person.display}“\n{reason}")
-            self.group.addButton(option, person.id)
-            options.addWidget(option)
-        other = QRadioButton("Eine andere Person mit gleichem Namen" if question.same_name
-                             else "Eine andere, neue Person")
-        self.group.addButton(other, 0)
-        options.addWidget(other)
-        options.addStretch()
-        area.setWidget(inner)
-        area.setWidgetResizable(True)
-        area.setFrameShape(QFrame.Shape.NoFrame)
-        area.setMinimumHeight(min(90 + 55 * len(question.candidates), 380))
-        box.addWidget(area)
-        self.ok = button("Weiter", self.accept, True)
-        self.ok.setEnabled(False)           # bewusst keine Vorauswahl
-        self.group.idClicked.connect(lambda _: self.ok.setEnabled(True))
-        box.addLayout(row(button("Vorgang abbrechen", self.reject), None, self.ok))
-
-    def person_id(self) -> int | None:
-        return self.group.checkedId() or None
-
-
-class DropArea(QFrame):
-    dropped = Signal(list)
-
-    def __init__(self):
+    def __init__(self, title: str = "", info: str = ""):
         super().__init__()
-        self.setObjectName("drop")
-        self.setAcceptDrops(True)
-        self.setMinimumHeight(130)
-        text = label("Dateien oder Ordner hierher ziehen")
-        text.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        QVBoxLayout(self).addWidget(text)
+        self.setObjectName("page")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.title, self.info = label(title, "title"), label(info, "info")
+        top = QVBoxLayout()
+        top.setContentsMargins(28, 22, 28, 18)
+        top.setSpacing(4)
+        self.head = QHBoxLayout()
+        self.head.setSpacing(8)
+        self.head.addWidget(self.title, 1)
+        top.addLayout(self.head)
+        top.addWidget(self.info)
+        self.body = QVBoxLayout()
+        self.body.setContentsMargins(28, 0, 28, 18)
+        self.body.setSpacing(12)
+        footer = QFrame()
+        footer.setObjectName("footer")
+        self.foot = QHBoxLayout(footer)
+        self.foot.setContentsMargins(28, 13, 28, 13)
+        self.foot.setSpacing(10)
+        outer.addLayout(top)
+        outer.addLayout(self.body, 1)
+        outer.addWidget(footer)
 
-    def _active(self, on: bool) -> None:
-        self.setProperty("active", "true" if on else "false")
-        self.style().unpolish(self)
-        self.style().polish(self)
-
-    def dragEnterEvent(self, event) -> None:
-        if event.mimeData().hasUrls():
-            self._active(True)
-            event.acceptProposedAction()
-
-    def dragLeaveEvent(self, event) -> None:
-        self._active(False)
-
-    def dropEvent(self, event) -> None:
-        self._active(False)
-        self.dropped.emit([Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()])
-
-
-class RestoreDialog(QDialog):
-    """Pseudonymisierte Dateien auswählen, die wieder echte Namen bekommen sollen."""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setWindowTitle("Echte Namen wiederherstellen")
-        self.setMinimumSize(560, 420)
-        self.paths: list[tuple[Path, Path]] = []
-        drop = DropArea()
-        drop.dropped.connect(self.add)
-        self.list = QListWidget()
-        self.ok = button("Weiter", self.accept, True)
-        self.ok.setEnabled(False)
-        box = QVBoxLayout(self)
-        box.addWidget(label("Welche pseudonymisierten Dateien sollen wieder echte Namen bekommen? Es entsteht "
-                            "eine neue Kopie. Geschwärzte PDFs lassen sich nicht zurückübersetzen."))
-        box.addWidget(drop)
-        box.addLayout(row(button("Dateien auswählen …", self.pick), None))
-        box.addWidget(self.list, 1)
-        box.addLayout(row(None, button("Abbrechen", self.reject), self.ok))
-
-    def add(self, inputs: list[Path]) -> None:
-        good, _ = engine.collect_paths(inputs)
-        known = {p for p, _ in self.paths}
-        self.paths += [(p, r) for p, r in good if p not in known]
-        self.list.clear()
-        self.list.addItems([str(r) for _, r in self.paths])
-        self.ok.setEnabled(bool(self.paths))
-
-    def pick(self) -> None:
-        names, _ = QFileDialog.getOpenFileNames(self, "Dateien auswählen", "",
-                                                "Excel, CSV und Word (*.xlsx *.xls *.csv *.docx *.doc)")
-        self.add([Path(n) for n in names])
-
-
-class PageView(QWidget):
-    """Eine PDF-Seite mit Balken; mit der Maus lassen sich eigene Balken ziehen."""
-    DPI = 110
-
-    def __init__(self):
-        super().__init__()
-        self.setMouseTracking(False)
-        self.setCursor(Qt.CursorShape.CrossCursor)
-        self.image, self.bars, self.manual = QImage(), [], []
-        self.start = self.current = None
-
-    def show_page(self, file: engine.SourceFile, number: int, bars: list) -> None:
-        data, width, height, stride = pdf.render(file.data, number, self.DPI)
-        self.image = QImage(data, width, height, stride, QImage.Format.Format_RGB888).copy()
-        self.bars, self.manual = bars, file.manual.setdefault(number, [])
-        self.start = self.current = None
-        self.setFixedSize(width, height)
-        self.update()
-
-    def _screen(self, rect) -> QRectF:
-        z = self.DPI / 72
-        return QRectF(rect[0] * z, rect[1] * z, (rect[2] - rect[0]) * z, (rect[3] - rect[1]) * z)
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.drawImage(0, 0, self.image)
-        for rect, text, angle in self.bars:
-            area = self._screen(rect)
-            painter.fillRect(area, QColor("black"))
-            painter.save()
-            painter.translate(area.center())
-            painter.rotate(-angle)
-            wide, high = (area.height(), area.width()) if angle in (90, 270) else (area.width(), area.height())
-            font = painter.font()
-            font.setPixelSize(max(5, int(min(high * 0.75, 1.7 * wide / max(len(text), 1)))))
-            painter.setFont(font)
-            painter.setPen(QColor("white"))
-            painter.drawText(QRectF(-wide / 2, -high / 2, wide, high), Qt.AlignmentFlag.AlignCenter, text)
-            painter.restore()
-        for rect in self.manual:
-            painter.fillRect(self._screen(rect), QColor("#1a1a40"))
-        if self.start and self.current:
-            painter.setPen(QColor("#1f5fbf"))
-            painter.fillRect(QRectF(self.start, self.current).normalized(), QColor(31, 95, 191, 90))
-        painter.end()
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.start = self.current = event.position()
-
-    def mouseMoveEvent(self, event) -> None:
-        if self.start:
-            self.current = event.position()
-            self.update()
-
-    def mouseReleaseEvent(self, event) -> None:
-        if not self.start:
-            return
-        area = QRectF(self.start, event.position()).normalized() & QRectF(self.rect())
-        z = 72 / self.DPI
-        if area.width() > 5 and area.height() > 5:
-            self.manual.append((area.left() * z, area.top() * z, area.right() * z, area.bottom() * z))
-        else:                                   # nur geklickt: eigenen Balken entfernen
-            for rect in reversed(self.manual):
-                if self._screen(rect).contains(event.position()):
-                    self.manual.remove(rect)
-                    break
-        self.start = self.current = None
-        self.update()
+    def footer(self, *items) -> None:
+        for item in items:
+            self.foot.addStretch() if item is None else self.foot.addWidget(item)
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(980, 720)
+        self.setMinimumSize(960, 540)
+        screen = self.screen().availableGeometry()
+        self.resize(min(1240, screen.width()), min(800, screen.height() - 40))
         self.store: ProjectStore | None = None
         self.paths: list[tuple[Path, Path]] = []
         self.files: list[engine.SourceFile] = []
         self.scan: engine.Scan | None = None
         self.resolver: Resolver | None = None
         self.load_errors: list[engine.FileResult] = []
+        self.restoring = False
         self.busy: QProgressDialog | None = None
         self.stack = QStackedWidget()
-        self.setCentralWidget(self.stack)
-        self._build_start()
-        self._build_files()
-        self._build_columns()
-        self._build_suggestions()
-        self._build_review()
-        self._build_preview()
-        self._build_result()
+        center = QWidget()
+        center.setObjectName("page")
+        box = QHBoxLayout(center)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        box.addWidget(self._build_sidebar())
+        box.addWidget(self.stack, 1)
+        self.setCentralWidget(center)
+        for build in (self._build_start, self._build_files, self._build_columns, self._build_suggestions,
+                      self._build_review, self._build_preview, self._build_result):
+            self.stack.addWidget(build())
+        self._fit()
         self.show_start()
 
     # ---- Hilfen ----------------------------------------------------------
-    def _page(self, title: str, info: str) -> tuple[QVBoxLayout, QLabel, QLabel]:
-        page = QWidget()
-        page.setObjectName("page")
-        box = QVBoxLayout(page)
-        box.setContentsMargins(32, 26, 32, 26)
-        box.setSpacing(12)
-        head, sub = label(title, "title"), label(info, "info")
-        box.addWidget(head)
-        box.addWidget(sub)
-        self.stack.addWidget(page)
-        return box, head, sub
+    def _fit(self) -> None:
+        """Auf kleinen Laptop-Bildschirmen Leisten und Dateibild verkleinern."""
+        narrow = self.width() < 1180
+        self.sidebar.setFixedWidth(196 if narrow else 224)
+        self.details.setFixedWidth(274 if narrow else 312)
+        self.bar_side.setFixedWidth(274 if narrow else 312)
+        self.style_label.setVisible(not narrow)
+        self.waiting.setVisible(not narrow)
+        for column in (3, 4):               # steht auch im Detailbereich
+            self.file_table.setColumnHidden(column, narrow)
+        self.detail_image.setFixedHeight(104 if self.height() < 700 else 190)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "bar_side"):
+            self._fit()
 
     def _go(self, page: str) -> None:
         self.stack.setCurrentIndex(PAGES.index(page))
+        self.sidebar.setVisible(page != "preview")      # beim Schwärzen zählt nur die Seite
+        # Mitten in einem Durchlauf soll niemand aus Versehen das Projekt wechseln
+        self.project_box.setEnabled(page in ("start", "files", "result"))
+        self._update_sidebar()
 
     def _run(self, text: str, job, done, total: int = 0) -> None:
         """Lange Arbeit im Hintergrund, Oberfläche bleibt bedienbar."""
@@ -372,6 +142,7 @@ class MainWindow(QMainWindow):
         self.busy.setWindowTitle(APP_NAME)
         self.busy.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.busy.setMinimumDuration(300)
+        self.busy.setMinimumWidth(420)
         worker = Worker(self, job)
 
         def finish() -> None:
@@ -390,35 +161,97 @@ class MainWindow(QMainWindow):
         worker.finished.connect(worker.deleteLater)
         worker.start()
 
-    # ---- 1 Projekte ------------------------------------------------------
-    def _build_start(self) -> None:
-        box, _, _ = self._page("Projekte", "Innerhalb eines Projekts bekommt dieselbe Person immer "
-                                           "dasselbe Pseudonym. Alles bleibt auf diesem Computer.")
-        self.project_list = QListWidget()
-        self.project_list.itemDoubleClicked.connect(lambda _: self.open_project())
-        self.project_list.itemSelectionChanged.connect(
-            lambda: self.open_button.setEnabled(bool(self.project_list.selectedItems())))
-        box.addWidget(self.project_list, 1)
-        self.open_button = button("Öffnen", self.open_project, True)
-        box.addLayout(row(button("Neues Projekt …", self.new_project),
-                          button("Sicherungsordner anzeigen", self.show_data_dir), None, self.open_button))
-        box.addWidget(label(f"Version {__version__}", "info"))
+    # ---- Projektleiste ---------------------------------------------------
+    def _build_sidebar(self) -> QFrame:
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("sidebar")
+        box = QVBoxLayout(self.sidebar)
+        box.setContentsMargins(14, 24, 14, 20)
+        box.setSpacing(4)
+        brand = label(APP_NAME, "brand", wrap=False)
+        brand.setContentsMargins(12, 0, 0, 16)
+        box.addWidget(brand)
+        self.project_box = QWidget()
+        self.project_box.setObjectName("clear")
+        self.project_layout = QVBoxLayout(self.project_box)
+        self.project_layout.setContentsMargins(0, 0, 0, 0)
+        self.project_layout.setSpacing(4)
+        area = QScrollArea()
+        area.setWidget(self.project_box)
+        area.setWidgetResizable(True)
+        box.addWidget(area, 1)
+        self.project_actions = [button("Bekannte Namen", self.show_names, icon="leute"),
+                                button("Wiederherstellen", self.restore_files, icon="rueckgaengig"),
+                                button("Projekt schließen", self.show_start, icon="schliessen")]
+        self.project_actions[1].setToolTip("In pseudonymisierten Dateien wieder die echten Namen einsetzen")
+        for item in self.project_actions:
+            item.setObjectName("project")
+            box.addWidget(item)
+        safe = QHBoxLayout()
+        safe.setContentsMargins(12, 10, 0, 0)
+        safe.setSpacing(9)
+        lock = label("", wrap=False)
+        lock.setPixmap(theme.icon("schloss", theme.MUTED, 16).pixmap(QSize(16, 16)))
+        safe.addWidget(lock, 0, Qt.AlignmentFlag.AlignTop)
+        safe.addWidget(label("Alles bleibt auf diesem Computer", "small"), 1)
+        box.addLayout(safe)
+        return self.sidebar
+
+    def _update_sidebar(self) -> None:
+        while self.project_layout.count():
+            item = self.project_layout.takeAt(0)
+            if old := item.widget():
+                old.hide()                      # gelöscht wird erst später
+                old.deleteLater()
+        self.project_buttons: dict[str, QPushButton] = {}
+        for name, path in list_projects():
+            is_open = self.store is not None and self.store.path == path
+            text = f"{name}   {len(self.store.project.files)}" if is_open and self.store.project.files else name
+            entry = button(text, lambda p=path, n=name: self.open_project(p, n))
+            entry.setObjectName("project")
+            entry.setIcon(theme.icon("ordner" if is_open else "schloss", theme.TEXT if is_open else theme.MUTED))
+            entry.setCheckable(True)
+            entry.setChecked(is_open)
+            entry.setToolTip("Geöffnet" if is_open else "Mit Passwort öffnen")
+            self.project_layout.addWidget(entry)
+            self.project_buttons[name] = entry
+        add = button("Neues Projekt", self.new_project)
+        add.setObjectName("project")
+        add.setIcon(theme.icon("plus", theme.MUTED))
+        self.project_layout.addWidget(add)
+        self.project_layout.addStretch()
+        for item in self.project_actions:
+            item.setVisible(self.store is not None and self.project_box.isEnabled())
+
+    # ---- Start -----------------------------------------------------------
+    def _build_start(self) -> Page:
+        page = Page()
+        page.body.addStretch(2)
+        self.start_title = label("", "title")
+        self.start_info = label("", "info")
+        self.start_info.setMaximumWidth(560)
+        page.body.addWidget(self.start_title)
+        page.body.addWidget(self.start_info)
+        page.body.addSpacing(8)
+        page.body.addLayout(row(button("Neues Projekt", self.new_project, True, icon="plus"), None))
+        page.body.addStretch(3)
+        page.title.hide()
+        page.info.hide()
+        page.footer(label(f"Version {__version__}", "small", wrap=False), None,
+                    button("Sicherungsordner anzeigen", self.show_data_dir, quiet=True))
+        return page
 
     def show_start(self) -> None:
         self.store, self.files, self.scan, self.resolver = None, [], None, None
         self.paths, self.restoring = [], False
-        self.project_list.clear()
-        for name, path in list_projects():
-            item = QListWidgetItem(name)
-            item.setData(Qt.ItemDataRole.UserRole, str(path))
-            self.project_list.addItem(item)
-        if self.project_list.count():
-            self.project_list.setCurrentRow(0)
-        self.open_button.setEnabled(self.project_list.count() > 0)
+        known = bool(list_projects())
+        self.start_title.setText("Welches Projekt möchtest du öffnen?" if known else "Lege dein erstes Projekt an")
+        self.start_info.setText(
+            ("Wähle links ein Projekt und gib das Passwort ein. " if known else "") +
+            "Innerhalb eines Projekts bekommt dieselbe Person immer dasselbe Pseudonym.")
         self._go("start")
 
     def show_data_dir(self) -> None:
-        from .project import data_dir
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(data_dir())))
 
     def new_project(self) -> None:
@@ -428,17 +261,17 @@ class MainWindow(QMainWindow):
                                              dialog.style_box.currentData())
             self.show_files()
 
-    def open_project(self) -> None:
-        item = self.project_list.currentItem()
-        if not item:
+    def open_project(self, path: Path, name: str) -> None:
+        if self.store is not None and self.store.path == path:
+            self.show_files()
             return
-        dialog = PasswordDialog(self, item.text())
+        self._update_sidebar()                  # Klick hat den Knopf schon umgeschaltet
+        dialog = PasswordDialog(self, name)
         while dialog.exec():
             try:
-                self.store = ProjectStore.open(Path(item.data(Qt.ItemDataRole.UserRole)), dialog.edit.text())
+                self.store = ProjectStore.open(path, dialog.edit.text())
             except WrongPassword:
-                QMessageBox.warning(self, "Falsches Passwort", "Das Passwort stimmt nicht.")
-                dialog.edit.clear()
+                dialog.wrong()
                 continue
             except (ValueError, KeyError, TypeError, OSError):
                 QMessageBox.critical(self, "Fehler", "Die Projektdatei ist beschädigt. Im "
@@ -447,70 +280,129 @@ class MainWindow(QMainWindow):
             self.show_files()
             return
 
-    # ---- 2 Dateien -------------------------------------------------------
-    def _build_files(self) -> None:
-        box, self.files_title, self.files_info = self._page("", "")
-        self.style_box = style_combo()
-        box.addLayout(row(button("Bekannte Namen …", self.show_names),
-                          button("Echte Namen wiederherstellen …", self.restore_files), None,
-                          label("Pseudonyme:", wrap=False), self.style_box))
-        drop = DropArea()
-        drop.setMinimumHeight(90)
-        drop.dropped.connect(self.add_paths)
-        box.addWidget(drop)
-        box.addLayout(row(button("Dateien auswählen …", self.pick_files),
-                          button("Ordner auswählen …", self.pick_folder), None))
-        self.file_table = make_table(["Auswahl", "Datei", "Status", "Personen", "Zuletzt verarbeitet"], 0)
+    # ---- Dateien ---------------------------------------------------------
+    def _build_files(self) -> QWidget:
+        page = Page()
+        self.files_title, self.files_info = page.title, page.info
+        add = button("Dateien hinzufügen", lambda: None, icon="plus")
+        menu = QMenu(add)
+        menu.addAction("Dateien auswählen …", self.pick_files)
+        menu.addAction("Ordner auswählen …", self.pick_folder)
+        add.setMenu(menu)
+        page.head.addWidget(add)
+        page.body.setContentsMargins(0, 0, 0, 18)
+        self.file_table = make_table(["", "Datei", "Status", "Personen", "Zuletzt verarbeitet"],
+                                     {0: 50, 2: 172, 3: 80, 4: 150}, row_height=52)
         self.file_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.file_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.file_table.setIconSize(QSize(16, 16))
         self.file_table.itemChanged.connect(lambda _: self._count_chosen())
-        self.file_table.itemSelectionChanged.connect(self._update_actions)
+        self.file_table.itemSelectionChanged.connect(self._show_details)
         self.file_table.itemDoubleClicked.connect(lambda _: self.open_copy())
-        box.addWidget(self.file_table, 1)
-        self.copy_button = button("Kopie öffnen", self.open_copy)
-        self.reveal_button = button("Ordner der Kopie zeigen", self.reveal_copy)
-        self.remove_button = button("Aus Liste entfernen", self.remove_files)
-        box.addLayout(row(self.copy_button, self.reveal_button, self.remove_button, None))
+        page.body.addWidget(self.file_table, 3)
+        self.drop = DropArea()
+        self.drop.dropped.connect(self.add_paths)
+        holder = QHBoxLayout()
+        holder.setContentsMargins(28, 0, 28, 0)
+        holder.addWidget(self.drop)
+        page.body.addLayout(holder, 1)
+        self.style_box = style_combo()
+        self.style_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.style_box.setMinimumContentsLength(17)
+        self.style_box.setToolTip("Wie sollen die Pseudonyme aussehen?")
+        self.style_label = label("Pseudonyme", "info", wrap=False)
+        self.waiting = label("", "info")
         self.next_button = button("", self.analyze, True)
-        box.addLayout(row(button("Projekt schließen", self.show_start), None, self.next_button))
+        page.foot.addWidget(self.waiting, 1)
+        page.foot.addStretch()
+        page.footer(self.style_label, self.style_box, self.next_button)
+
+        both = QWidget()
+        both.setObjectName("page")
+        box = QHBoxLayout(both)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        box.addWidget(page, 1)
+        box.addWidget(self._build_details())
+        return both
+
+    def _build_details(self) -> QFrame:
+        self.details = QFrame()
+        self.details.setObjectName("aside")
+        box = QVBoxLayout(self.details)
+        box.setContentsMargins(22, 24, 22, 20)
+        box.setSpacing(12)
+        self.detail_image = FileImage()
+        self.detail_name = label("", "subtitle")
+        self.detail_state = label("", "info")
+        self.detail_people = QListWidget()
+        self.detail_people.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.detail_people.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.copy_button = button("Kopie öffnen", self.open_copy)
+        self.edit_button = button("", self.edit_again, icon="balken")
+        self.reveal_button = button("Ordner zeigen", self.reveal_copy, quiet=True)
+        self.remove_button = button("Entfernen", self.remove_files, quiet=True)
+        self.remove_button.setToolTip("Nur aus dieser Liste. Original und Kopie bleiben erhalten.")
+        for item in (self.detail_image, self.detail_name, self.detail_state):
+            box.addWidget(item)
+        box.addWidget(self.detail_people, 1)
+        box.addWidget(self.copy_button)
+        box.addWidget(self.edit_button)
+        box.addLayout(row(self.reveal_button, self.remove_button))
+        return self.details
 
     def show_files(self) -> None:
-        self.files_title.setText(f"Projekt „{self.store.project.name}“")
+        self.files_title.setText(self.store.project.name)
         self.style_box.setCurrentIndex(self.style_box.findData(self.store.project.style))
         self._update_files()
+        if self.file_table.rowCount() and not self._selected():
+            self.file_table.selectRow(0)
         self._go("files")
 
     def _update_files(self) -> None:
         """Dateiliste mit aktuellem Stand; wartende Dateien sind schon angekreuzt."""
         records = self.store.project.files
-        states = {k: r.state() for k, r in records.items()}
-        self.file_table.blockSignals(True)
-        self.file_table.setRowCount(len(records))
+        self.states = {k: r.state() for k, r in records.items()}
+        table, before = self.file_table, set(self._selected())
+        table.blockSignals(True)
+        table.clearSelection()
+        table.setRowCount(len(records))
         for r, (key, entry) in enumerate(records.items()):
-            state = states[key]
-            self.file_table.setItem(r, 0, check_item(state in history.PENDING, key,
-                                                     enabled=state != history.NO_SOURCE))
+            state = self.states[key]
+            table.setItem(r, 0, check_item(state in history.PENDING, key, enabled=state != history.NO_SOURCE))
             for c, text in enumerate((entry.relative, history.LABELS[state],
                                       str(entry.persons) if entry.done_at else "–", entry.when or "–"), 1):
                 item = QTableWidgetItem(text)
                 item.setToolTip(entry.problem or entry.source)
                 if c == 2:
-                    item.setBackground(QColor(STATE_COLORS[state]))
-                self.file_table.setItem(r, c, item)
-        self.file_table.blockSignals(False)
-        done = sum(1 for s in states.values() if s == history.DONE)
-        count = f"{done} von {len(records)} Dateien fertig, " if records else ""
+                    item.setIcon(theme.dot(state))
+                    if state != history.DONE:
+                        item.setForeground(QColor(theme.STATES[state][0]))
+                elif c > 2:
+                    item.setForeground(QColor(theme.MUTED))
+                table.setItem(r, c, item)
+        table.blockSignals(False)
+        for r in range(table.rowCount()):
+            if table.item(r, 0).data(Qt.ItemDataRole.UserRole) in before:
+                table.selectRow(r)
+        table.setVisible(bool(records))
+        done = sum(1 for s in self.states.values() if s == history.DONE)
+        people = len(self.store.project.persons)
         self.files_info.setText(
-            f"{count}{len(self.store.project.persons)} bekannte Personen. Unterstützt werden Excel, CSV, "
-            "Word und PDF. Die Originaldateien werden nie verändert.")
+            f"{done} von {len(records)} Dateien fertig, {people} bekannte Personen" if records else
+            "Ziehe Excel-, CSV-, Word- oder PDF-Dateien in das Feld. Die Originale werden nie verändert.")
+        counts = Counter(self.states.values())
+        parts = [f"{counts[s]} {text}" for s, text in (
+            (history.OPEN, "offen"), (history.CHANGED, "geändert"), (history.LEAK, "zu prüfen"),
+            (history.FAILED, "nicht verarbeitet"), (history.NO_COPY, "ohne Kopie")) if counts[s]]
+        self.waiting.setText(", ".join(parts) if parts else "Alles erledigt" if records else "")
         self._count_chosen()
-        self._update_actions()
+        self._show_details()
 
     def _chosen(self) -> list[str]:
-        return [self.file_table.item(r, 0).data(Qt.ItemDataRole.UserRole)
-                for r in range(self.file_table.rowCount())
-                if self.file_table.item(r, 0).flags() & Qt.ItemFlag.ItemIsEnabled
-                and self.file_table.item(r, 0).checkState() == Qt.CheckState.Checked]
+        items = [self.file_table.item(r, 0) for r in range(self.file_table.rowCount())]
+        return [i.data(Qt.ItemDataRole.UserRole) for i in items
+                if i.flags() & Qt.ItemFlag.ItemIsEnabled and i.checkState() == Qt.CheckState.Checked]
 
     def _count_chosen(self) -> None:
         count = len(self._chosen())
@@ -522,17 +414,42 @@ class MainWindow(QMainWindow):
         rows = sorted({i.row() for i in self.file_table.selectedIndexes()})
         return [self.file_table.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in rows]
 
-    def _update_actions(self) -> None:
-        picked = [self.store.project.files[k] for k in self._selected()] if self.store else []
-        has_copy = len(picked) == 1 and bool(picked[0].target) and Path(picked[0].target).exists()
+    def _show_details(self) -> None:
+        """Rechte Spalte: was ist mit der ausgewählten Datei?"""
+        keys = self._selected() if self.store else []
+        entry = self.store.project.files[keys[0]] if len(keys) == 1 else None
+        state = self.states[keys[0]] if entry else ""
+        has_copy = bool(entry and entry.target) and Path(entry.target).exists()
+        self.detail_people.clear()
+        self.detail_image.show_file(entry, has_copy)
+        for widget in (self.copy_button, self.edit_button, self.reveal_button):
+            widget.setVisible(entry is not None)
+        self.remove_button.setVisible(bool(keys))
+        if entry is None:
+            self.detail_name.setText(f"{len(keys)} Dateien ausgewählt" if keys else "")
+            self.detail_state.setText("" if keys else "Wähle eine Datei, um zu sehen, wer darin vorkommt.")
+            return
+        self.detail_name.setText(Path(entry.source).name)
+        people = "1 Person" if entry.persons == 1 else f"{entry.persons} Personen"
+        self.detail_state.setText(entry.problem or (
+            f"{history.LABELS[state]}\n{people}, {entry.when}" if entry.done_at else history.LABELS[state]))
+        for pid in entry.person_ids:
+            if person := self.store.project.persons.get(pid):
+                add_row(self.detail_people, NameRow(person.display, f"Person_{pid:03d}"))
         self.copy_button.setEnabled(has_copy)
         self.reveal_button.setEnabled(has_copy)
-        self.remove_button.setEnabled(bool(picked))
+        is_pdf = entry.source.lower().endswith(".pdf")
+        self.edit_button.setText("Balken bearbeiten" if is_pdf and entry.done_at else
+                                 "Erneut bearbeiten" if entry.done_at else "Nur diese Datei bearbeiten")
+        self.edit_button.setEnabled(state != history.NO_SOURCE)
+
+    def edit_again(self) -> None:
+        entry = self.store.project.files[self._selected()[0]]
+        self._read_files([(Path(entry.source), Path(entry.relative))], restoring=False)
 
     def open_copy(self) -> None:
-        if self.copy_button.isEnabled():
-            target = self.store.project.files[self._selected()[0]].target
-            QDesktopServices.openUrl(QUrl.fromLocalFile(target))
+        if self.copy_button.isEnabled() and len(self._selected()) == 1:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.store.project.files[self._selected()[0]].target))
 
     def reveal_copy(self) -> None:
         target = Path(self.store.project.files[self._selected()[0]].target)
@@ -544,6 +461,7 @@ class MainWindow(QMainWindow):
             self.store.project.files.pop(key, None)
         self._save_list()
         self._update_files()
+        self._update_sidebar()
 
     def _save_list(self) -> None:
         try:
@@ -557,6 +475,9 @@ class MainWindow(QMainWindow):
         if history.add(self.store.project.files, good):
             self._save_list()
         self._update_files()
+        if self.file_table.rowCount() and not self._selected():
+            self.file_table.selectRow(0)
+        self._update_sidebar()
         if other:
             names = "\n".join(p.name for p in other[:10]) + ("\n…" if len(other) > 10 else "")
             QMessageBox.information(self, "Nicht unterstützte Dateien",
@@ -568,8 +489,7 @@ class MainWindow(QMainWindow):
             self._read_files(dialog.paths, restoring=True)
 
     def pick_files(self) -> None:
-        names, _ = QFileDialog.getOpenFileNames(self, "Dateien auswählen", "",
-                                                "Excel, CSV, Word und PDF (*.xlsx *.xls *.csv *.docx *.doc *.pdf)")
+        names, _ = QFileDialog.getOpenFileNames(self, "Dateien auswählen", "", FILE_FILTER)
         if names:
             self.add_paths([Path(n) for n in names])
 
@@ -581,19 +501,37 @@ class MainWindow(QMainWindow):
     def show_names(self) -> None:
         dialog = QDialog(self)
         dialog.setWindowTitle("Bekannte Namen")
-        dialog.resize(760, 480)
+        dialog.resize(920, 560)
         persons = list(self.store.project.persons.values())
-        table = make_table(["Echter Name", "Geburtsdatum", "Nummer", "Ersatzname", "Gefundene Schreibweisen"], len(persons))
+        table = make_table(["Echter Name", "Geburtsdatum", "Nummer", "Ersatzname", "Gefundene Schreibweisen"],
+                           {1: 118, 2: 118})
+        table.setRowCount(len(persons))
         for r, p in enumerate(persons):
-            for c, text in enumerate((p.display, ", ".join(map(german_date, p.births)), f"Person_{p.id:03d}", f"{p.fake_first} {p.fake_last}",
-                                      " | ".join(p.aliases))):
-                table.setItem(r, c, QTableWidgetItem(text))
+            for c, text in enumerate((p.display, ", ".join(map(german_date, p.births)), f"Person_{p.id:03d}",
+                                      f"{p.fake_first} {p.fake_last}", " | ".join(p.aliases))):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                if c == 2:
+                    item.setFont(theme.mono())
+                    item.setForeground(QColor(theme.ACCENT))
+                table.setItem(r, c, item)
+        search = QLineEdit(placeholderText="Name oder Pseudonym suchen")
+
+        def search_for(text: str) -> None:
+            for r in range(table.rowCount()):
+                table.setRowHidden(r, not any(text.casefold() in table.item(r, c).text().casefold()
+                                              for c in range(table.columnCount())))
+
+        search.textChanged.connect(search_for)
         box = QVBoxLayout(dialog)
+        box.setContentsMargins(24, 22, 24, 20)
+        box.setSpacing(14)
+        box.addWidget(search)
         box.addWidget(table)
         box.addLayout(row(None, button("Schließen", dialog.accept, True)))
         dialog.exec()
 
-    # ---- 3 Spalten -------------------------------------------------------
+    # ---- Einlesen und Spalten --------------------------------------------
     def analyze(self) -> None:
         records = [self.store.project.files[k] for k in self._chosen()]
         self._read_files([(Path(r.source), Path(r.relative)) for r in records], restoring=False)
@@ -629,48 +567,60 @@ class MainWindow(QMainWindow):
         else:
             self.search_names()
 
-    def _build_columns(self) -> None:
-        box, _, _ = self._page("Spalten prüfen", "In welchen Spalten stehen Namen? Erkannte Spalten sind "
-                               "schon ausgewählt, gelb markierte bitte ansehen. Bei Bedarf rechts ändern.")
+    def _build_columns(self) -> Page:
+        page = Page("Spalten prüfen", "In welchen Spalten stehen Namen? Erkannte Spalten sind schon ausgewählt, "
+                                      "orange markierte bitte ansehen.")
         self.column_warning = label("", "warn")
-        box.addWidget(self.column_warning)
+        page.body.addWidget(self.column_warning)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Datei / Blatt / Spalte", "Beispiele", "Enthält"])
+        self.tree.setHeaderLabels(["Datei, Blatt, Spalte", "Beispiele", "Enthält"])
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        box.addWidget(self.tree, 1)
-        box.addLayout(row(button("Zurück", lambda: self._go("files")), None,
-                          button("Weiter", self.search_names, True)))
+        self.tree.setRootIsDecorated(False)
+        self.tree.setItemsExpandable(False)
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.tree.setColumnWidth(2, 208)
+        page.body.addWidget(self.tree, 1)
+        page.footer(button("Zurück", self.show_files), None, button("Weiter", self.search_names, True))
+        return page
 
     def show_columns(self) -> None:
         self.tree.clear()
         for file in (f for f in self.files if f.tables):
             top = QTreeWidgetItem([str(file.relative)])
+            font = top.font(0)
+            font.setWeight(QFont.Weight.DemiBold)
+            top.setFont(0, font)
             self.tree.addTopLevelItem(top)
             for table in file.tables:
-                name = table.name + (" (ausgeblendet)" if table.hidden else "")
-                node = QTreeWidgetItem([name])
+                node = top
                 if not file.csv_format:
+                    node = QTreeWidgetItem([table.name + (" (ausgeblendet)" if table.hidden else "")])
                     top.addChild(node)
-                else:
-                    node = top
                 for col in table.columns:
-                    item = QTreeWidgetItem([col.header, " · ".join(col.examples)])
+                    examples = " · ".join(col.examples)
+                    item = QTreeWidgetItem([col.header, f"{examples}   ({col.note})" if col.note else examples])
+                    item.setToolTip(1, item.text(1))
                     node.addChild(item)
                     combo = QComboBox()
+                    combo.setObjectName("cell")
                     for value, text in KINDS:
                         combo.addItem(text, value)
                     combo.setCurrentIndex(combo.findData(col.kind))
                     combo.currentIndexChanged.connect(
                         lambda _, col=col, combo=combo: self._set_kind(col, combo.currentData()))
                     self.tree.setItemWidget(item, 2, combo)
-                    if col.note:
-                        item.setText(1, f"{item.text(1)}   ({col.note})")
                     if not col.sure:
-                        for c in range(3):
-                            item.setBackground(c, QColor("#fff4d6"))
+                        for c in range(2):
+                            item.setForeground(c, QColor(theme.WARN))
+                    elif col.kind == NONE:
+                        for c in range(2):
+                            item.setForeground(c, QColor(theme.MUTED))
         self.tree.expandAll()
-        self.tree.setColumnWidth(0, 330)
-        self.tree.setColumnWidth(1, 400)
+        self.tree.setColumnWidth(0, 230 if self.width() < 1180 else 320)
         self._update_column_warning()
         self._go("columns")
 
@@ -679,14 +629,14 @@ class MainWindow(QMainWindow):
         self._update_column_warning()
 
     def _update_column_warning(self) -> None:
-        missing = [f"{f.relative.name} → {t.name}" if not f.csv_format else f.relative.name
+        missing = [f"{f.relative.name}, {t.name}" if not f.csv_format else f.relative.name
                    for f in self.files for t in f.tables
                    if t.columns and all(c.kind == NONE for c in t.columns)]
         self.column_warning.setVisible(bool(missing))
         self.column_warning.setText("Hier ist noch keine Namensspalte ausgewählt: "
-                                    + ", ".join(missing[:6]) + (" …" if len(missing) > 6 else ""))
+                                    + "; ".join(missing[:6]) + (" …" if len(missing) > 6 else ""))
 
-    # ---- 4 Vorschläge aus Dokumenten -------------------------------------
+    # ---- Vorschläge aus Dokumenten ---------------------------------------
     def search_names(self) -> None:
         project = self.store.project
         self._run("Namen werden gesucht …", lambda _: engine.Scan(self.files, project), self._searched)
@@ -698,31 +648,40 @@ class MainWindow(QMainWindow):
         else:
             self.compare_names()
 
-    def _build_suggestions(self) -> None:
-        box, _, self.suggest_info = self._page("Vorschläge aus den Dokumenten", "")
-        self.suggest = make_table(["Ersetzen", "Vielleicht ein Name", "Anzahl", "Textstelle"], 0)
-        self.suggest.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+    def _build_suggestions(self) -> Page:
+        page = Page("Vorschläge prüfen", "")
+        self.suggest_info = page.info
+        self.suggest = make_table(["", "Vielleicht ein Name", "Anzahl", "Textstelle"], {0: 44, 1: 220, 2: 76})
         self.suggest.setWordWrap(True)
-        box.addWidget(self.suggest, 1)
-        box.addLayout(row(button("Alle ankreuzen", lambda: self._check_all(True)),
-                          button("Alle abwählen", lambda: self._check_all(False)), None))
-        box.addWidget(label("Sicher gefunden", "info"))
-        self.sure_list = label("")
+        page.body.addWidget(self.suggest, 1)
+        self.suggest_buttons = QWidget()
+        self.suggest_buttons.setObjectName("clear")
+        buttons = row(button("Alle ankreuzen", lambda: self._check_all(True), quiet=True),
+                      button("Alle abwählen", lambda: self._check_all(False), quiet=True), None)
+        buttons.setContentsMargins(0, 0, 0, 0)
+        self.suggest_buttons.setLayout(buttons)
+        page.body.addWidget(self.suggest_buttons)
+        page.body.addWidget(label("Sicher gefunden", "strong"))
+        self.sure_list = label("", "info")
+        self.sure_list.setAlignment(Qt.AlignmentFlag.AlignTop)
         area = QScrollArea()
         area.setWidget(self.sure_list)
         area.setWidgetResizable(True)
-        area.setMaximumHeight(90)
-        self.sure_list.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.sure_list.setMargin(8)
-        box.addWidget(area)
+        area.setMinimumHeight(64)
+        area.setMaximumHeight(96)
+        page.body.addWidget(area)
         self.extra_name = QLineEdit(placeholderText="Fehlt ein Name? Hier eintragen, z. B. Erika Beispiel")
         self.extra_name.returnPressed.connect(self.add_extra)
-        box.addLayout(row(self.extra_name, button("Hinzufügen", self.add_extra)))
-        box.addLayout(row(button("Zurück", self._back_from_suggestions), None,
-                          button("Weiter", self.suggestions_done, True)))
+        page.body.addLayout(row(self.extra_name, button("Hinzufügen", self.add_extra)))
+        page.footer(button("Zurück", self._back_from_suggestions), None,
+                    button("Weiter", self.suggestions_done, True))
+        return page
 
     def _back_from_suggestions(self) -> None:
-        self._go("columns" if any(f.tables for f in self.files) else "files")
+        if any(f.tables for f in self.files):
+            self._go("columns")
+        else:
+            self.show_files()
 
     def show_suggestions(self) -> None:
         items = self.scan.suggestions
@@ -731,12 +690,16 @@ class MainWindow(QMainWindow):
             self.suggest.setItem(r, 0, check_item(item.accepted, r))
             for c, text in enumerate((item.raw, str(item.count), "\n".join(item.contexts)), 1):
                 self.suggest.setItem(r, c, QTableWidgetItem(text))
-        self.suggest.resizeRowsToContents()
+                if c > 1:
+                    self.suggest.item(r, c).setForeground(QColor(theme.MUTED))
+            self.suggest.setRowHeight(r, 28 + 20 * len(item.contexts))
+        self.suggest.setVisible(bool(items))
+        self.suggest_buttons.setVisible(len(items) > 1)
         sure = dict.fromkeys(h.raw for _, h in self.scan.hits if h.sure)
-        self.sure_list.setText(", ".join(sure) or "–")
+        self.sure_list.setText(", ".join(sure) or "Noch keine Namen")
         self.suggest_info.setText(
-            "Bei diesen Wörtern ist sich die App nicht sicher. Häkchen entfernen, wenn es kein Name ist."
-            if items else "Es gibt keine unsicheren Funde. Bitte prüfen, ob unten ein Name fehlt.")
+            "Bei diesen Wörtern ist sich die App nicht sicher. Entferne das Häkchen, wenn es kein Name ist."
+            if items else "Es gibt keine unsicheren Funde. Prüfe nur, ob unten ein Name fehlt.")
         self._go("suggestions")
 
     def _check_all(self, on: bool) -> None:
@@ -768,7 +731,7 @@ class MainWindow(QMainWindow):
         self._read_suggestions()
         self.compare_names()
 
-    # ---- Rückfragen und Prüfen -------------------------------------------
+    # ---- Rückfragen und Namen --------------------------------------------
     def compare_names(self) -> None:
         self._run("Namen werden verglichen …", lambda _: self.scan.resolver(), self._compared)
 
@@ -781,16 +744,20 @@ class MainWindow(QMainWindow):
             resolver.answer(dialog.person_id())
         self.show_review()
 
-    def _build_review(self) -> None:
-        box, _, self.review_info = self._page("Namen prüfen", "")
+    def _build_review(self) -> Page:
+        page = Page("Namen prüfen", "")
+        self.review_info = page.info
+        self.review = make_table(["", "Gefunden", "Person", "Pseudonym"], {0: 44, 3: 230})
+        page.body.addWidget(self.review, 1)
         self.review_next = button("", self.review_done, True)
-        self.review = make_table(["Ersetzen", "Gefunden", "Person", "Pseudonym"], 0)
-        box.addWidget(self.review, 1)
-        box.addLayout(row(button("Zurück", self._back_from_review), None,
-                          self.review_next))
+        page.footer(button("Zurück", self._back_from_review), None, self.review_next)
+        return page
 
     def _back_from_review(self) -> None:
-        self._go("suggestions") if self.scan.documents else self._go("columns")
+        if self.scan.documents:
+            self._go("suggestions")
+        else:
+            self._go("columns")
 
     def show_review(self) -> None:
         project = self.resolver.project
@@ -808,10 +775,17 @@ class MainWindow(QMainWindow):
             shown = person.display + (f" (geb. {german_date(person.births[0])})" if len(
                 project.key_index().get(person.name.key, ())) > 1 and person.births else "")
             for c, text in enumerate((" | ".join(raws), shown, project.pseudonym(pid)), 1):
-                self.review.setItem(r, c, QTableWidgetItem(text))
-        self.review_next.setText("Weiter" if self._pdf_pages() else "Kopien speichern …")
-        self.review_info.setText(f"{len(spellings)} Personen gefunden. Falls etwas kein Name ist "
-                                 "(z. B. „Zwischensumme“), das Häkchen entfernen.")
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                if c == 1:
+                    item.setForeground(QColor(theme.MUTED))
+                elif c == 3:
+                    item.setForeground(QColor(theme.ACCENT))
+                    item.setFont(theme.mono())
+                self.review.setItem(r, c, item)
+        self.review_next.setText("Weiter zu den PDF-Seiten" if self._pdf_pages() else "Kopien speichern …")
+        self.review_info.setText(f"{len(spellings)} Personen gefunden. Entferne das Häkchen, falls etwas kein "
+                                 "Name ist, zum Beispiel „Zwischensumme“.")
         self._go("review")
 
     def _unchecked(self) -> set[int]:
@@ -824,57 +798,155 @@ class MainWindow(QMainWindow):
         else:
             self.export()
 
-    # ---- PDF-Vorschau ----------------------------------------------------
+    # ---- Schwärzen -------------------------------------------------------
     def _pdf_pages(self) -> list[tuple[engine.SourceFile, int]]:
         return [(f, n) for f in self.files if f.is_pdf for n in range(pdf.page_count(f.data))]
 
-    def _build_preview(self) -> None:
-        box, _, self.preview_info = self._page("PDF-Seiten ansehen", "")
-        box.addWidget(label("Unterschriften, Stempel und Handschrift erkennt die App nicht. Bitte mit "
-                            "gedrückter Maustaste einen Balken darüberziehen. Ein Klick auf einen selbst "
-                            "gezogenen Balken entfernt ihn wieder.", "warn"))
+    def _build_preview(self) -> QWidget:
+        page = QWidget()
+        page.setObjectName("page")
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        top = QFrame()
+        top.setObjectName("topbar")
+        bar = QHBoxLayout(top)
+        bar.setContentsMargins(16, 10, 20, 10)
+        bar.setSpacing(12)
+        self.preview_name = label("", "subtitle", wrap=False)
+        self.page_back = button("", lambda: self._turn(-1), icon="links")
+        self.page_next = button("", lambda: self._turn(1), icon="rechts")
+        for item, name in ((self.page_back, "Vorige Seite"), (self.page_next, "Nächste Seite")):
+            item.setToolTip(name)
+            item.setAccessibleName(name)
+            item.setFixedWidth(44)
+        self.preview_info = label("", "info", wrap=False)
+        self.save_button = button("Kopien speichern …", self.export, True)
+        left = row(button("Namen", lambda: self._go("review"), icon="links", quiet=True), self.preview_name, None)
+        middle = row(self.page_back, self.preview_info, self.page_next)
+        bar.addLayout(left, 1)
+        bar.addLayout(middle)
+        bar.addLayout(row(None, self.save_button), 1)
+        outer.addWidget(top)
+
+        inner = QHBoxLayout()
+        inner.setSpacing(0)
+        tools = QFrame()
+        tools.setObjectName("toolbar")
+        tools.setFixedWidth(97)
+        column = QVBoxLayout(tools)
+        column.setContentsMargins(10, 16, 10, 16)
+        column.setSpacing(6)
+        self.draw_tool = tool("Balken", "balken", lambda: self._set_tool(True), checkable=True)
+        self.pick_tool = tool("Auswahl", "zeiger", lambda: self._set_tool(False), checkable=True)
+        self.undo_tool = tool("Zurück", "rueckgaengig", lambda: self.page_view.undo())
+        self.draw_tool.setToolTip("Mit gedrückter Maustaste einen Balken ziehen")
+        self.pick_tool.setToolTip("Eigene Balken verschieben, an den Ecken ändern, mit Entf löschen")
+        self.undo_tool.setToolTip("Letzte Änderung zurücknehmen (Strg+Z)")
+        for item in (self.draw_tool, self.pick_tool, self.undo_tool):
+            column.addWidget(item)
+        column.addStretch()
+        column.addWidget(tool("Größer", "plus", lambda: self._zoom(1.25)))
+        column.addWidget(tool("Kleiner", "minus", lambda: self._zoom(0.8)))
+        inner.addWidget(tools)
+
         self.page_view = PageView()
-        area = QScrollArea()
-        area.setWidget(self.page_view)
-        area.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        self.preview_area = area
-        box.addWidget(area, 1)
-        self.page_back = button("◀ Vorige Seite", lambda: self._turn(-1))
-        self.page_next = button("Nächste Seite ▶", lambda: self._turn(1))
-        box.addLayout(row(button("Zurück", lambda: self._go("review")), None, self.page_back, self.page_next,
-                          None, button("Kopien speichern …", self.export, True)))
+        self.page_view.changed.connect(self._preview_changed)
+        self.preview_area = QScrollArea()
+        self.preview_area.setObjectName("desk")
+        self.preview_area.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        self.preview_area.setWidget(self.page_view)
+        inner.addWidget(self.preview_area, 1)
+
+        aside = self.bar_side = QFrame()
+        aside.setObjectName("aside")
+        side = QVBoxLayout(aside)
+        side.setContentsMargins(22, 22, 22, 20)
+        side.setSpacing(12)
+        side.addWidget(label("Geschwärzt auf dieser Seite", "subtitle"))
+        self.bar_list = QListWidget()
+        self.bar_list.itemSelectionChanged.connect(self._bar_picked)
+        side.addWidget(self.bar_list, 1)
+        self.preview_hint = label("", "warntext")
+        side.addWidget(self.preview_hint)
+        inner.addWidget(aside)
+        outer.addLayout(inner, 1)
+        self._set_tool(True)
+        return page
+
+    def _set_tool(self, drawing: bool) -> None:
+        self.draw_tool.setChecked(drawing)
+        self.pick_tool.setChecked(not drawing)
+        self.page_view.set_drawing(drawing)
+
+    def _zoom(self, factor: float) -> None:
+        self.page_view.set_scale(self.page_view.scale * factor)
 
     def show_preview(self) -> None:
+        project, skip = self.resolver.project, self._unchecked()
         self.preview_pages, self.preview_at = self._pdf_pages(), 0
-        skip = self._unchecked()
-        self.preview_bars = {id(f): engine.preview_bars(self.scan, self.resolver.project, f, skip)
+        self.preview_bars = {id(f): engine.preview_bars(self.scan, project, f, skip)
                              for f in self.files if f.is_pdf}
-        self._turn(0)
+        self.names_by_label = {project.pseudonym(p.id, kind): p.display
+                               for p in project.persons.values() for kind in (FIRST, LAST, FULL)}
+        self.save_button.setText("Kopie speichern …" if len(self.files) == 1 else "Kopien speichern …")
         self._go("preview")
+        QApplication.processEvents()            # erst jetzt steht die Breite der Arbeitsfläche fest
+        file, number = self.preview_pages[0]
+        width = pdf.page_width(file.data, number)
+        self.page_view.scale = max(0.8, min(1.8, (self.preview_area.viewport().width() - 56) / width))
+        self._turn(0)
 
     def _turn(self, step: int) -> None:
         self.preview_at += step
         file, number = self.preview_pages[self.preview_at]
+        self.preview_name.setText(file.path.name)
         self.page_view.show_page(file, number, self.preview_bars[id(file)].get(number, []))
         self.preview_area.verticalScrollBar().setValue(0)
         self.page_back.setEnabled(self.preview_at > 0)
         self.page_next.setEnabled(self.preview_at < len(self.preview_pages) - 1)
-        self.preview_info.setText(f"{file.relative} – Seite {number + 1}   "
-                                  f"({self.preview_at + 1} von {len(self.preview_pages)})")
+        self.preview_info.setText(f"Seite {self.preview_at + 1} von {len(self.preview_pages)}")
+        scanned = any(b.ocr for b in file.blocks if b.part == f"Seite {number + 1}")
+        self.preview_hint.setText(
+            ("Diese Seite ist gescannt. " if scanned else "") + "Unterschriften, Stempel und Handschrift erkennt "
+            "die App nicht. Ziehe dort selbst einen Balken.")
 
-    # ---- 5 Speichern -----------------------------------------------------
+    def _preview_changed(self) -> None:
+        """Liste rechts: erkannte Namen dieser Seite und eigene Balken."""
+        view = self.page_view
+        self.undo_tool.setEnabled(view.can_undo())
+        self.bar_list.blockSignals(True)
+        self.bar_list.clear()
+        for text, count in Counter(t for _, t, _ in view.bars if t).items():
+            note = "einmal auf dieser Seite" if count == 1 else f"{count}-mal auf dieser Seite"
+            add_row(self.bar_list, NameRow(self.names_by_label.get(text, text), text, note), text)
+        for i in range(len(view.manual)):
+            title = "Eigener Balken" if len(view.manual) == 1 else f"Eigener Balken {i + 1}"
+            add_row(self.bar_list, NameRow(title, "", action=("Entfernen", lambda i=i: view.remove(i))), i)
+            if i == view.selected:
+                self.bar_list.setCurrentRow(self.bar_list.count() - 1)
+        self.bar_list.blockSignals(False)
+
+    def _bar_picked(self) -> None:
+        items = self.bar_list.selectedItems()
+        data = items[0].data(Qt.ItemDataRole.UserRole) if items else None
+        if isinstance(data, int):
+            self.page_view.select(data)
+        else:
+            self.page_view.select(None, data or "")
+
+    # ---- Speichern -------------------------------------------------------
     def _choose_folder(self) -> Path | None:
         start = self.store.project.last_output or str(self.paths[0][0].parent)
         name = QFileDialog.getExistingDirectory(self, "Wohin sollen die Kopien gespeichert werden?", start)
         if not name:
             return None
         folder = Path(name)
-        if engine.is_cloud_path(folder):
-            answer = QMessageBox.question(
+        if engine.is_cloud_path(folder) and not ask(
                 self, "Cloud-Ordner", "Dieser Ordner gehört vermutlich zu einem Cloud-Dienst wie OneDrive. "
-                "Die Dateien würden dann ins Internet hochgeladen.\n\nTrotzdem hier speichern?")
-            if answer != QMessageBox.StandardButton.Yes:
-                return None
+                "Die Dateien würden dann ins Internet hochgeladen.", "Trotzdem hier speichern", "Abbrechen"):
+            return None
         return folder
 
     def export(self) -> None:
@@ -910,17 +982,22 @@ class MainWindow(QMainWindow):
         if folder:
             self._run("Echte Namen werden eingesetzt …",
                       lambda progress: engine.restore(self.files, self.store.project, folder, progress),
-                      lambda results: self.show_result(self.load_errors + results, folder), len(self.files))
+                      lambda results: self._finished(results, folder), len(self.files))
 
-    def _build_result(self) -> None:
-        box, self.result_title, self.result_info = self._page("", "")
+    def _build_result(self) -> Page:
+        page = Page()
+        self.result_title, self.result_info = page.title, page.info
         self.result_tree = QTreeWidget()
         self.result_tree.setHeaderLabels(["Datei", "Ergebnis"])
         self.result_tree.setWordWrap(True)
-        box.addWidget(self.result_tree, 1)
+        self.result_tree.setRootIsDecorated(False)
+        self.result_tree.setItemsExpandable(False)
+        self.result_tree.setIconSize(QSize(16, 16))
+        self.result_tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        page.body.addWidget(self.result_tree, 1)
         self.folder_button = button("Ordner öffnen", self.open_folder)
-        box.addLayout(row(button("Zur Dateiliste", self.show_files), None, self.folder_button,
-                          button("Fertig", self.show_start, True)))
+        page.footer(None, self.folder_button, button("Zur Dateiliste", self.show_files, True))
+        return page
 
     def open_folder(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.folder)))
@@ -931,66 +1008,39 @@ class MainWindow(QMainWindow):
         self.result_tree.clear()
         problems = 0
         for res in results:
+            count = "1 Stelle ersetzt" if res.replaced == 1 else f"{res.replaced} Stellen ersetzt"
             if res.error:
-                status, color = "Nicht verarbeitet", "#fbdcdc"
+                text, state = "Nicht verarbeitet", history.FAILED
             elif res.leaks:
-                status, color = "ACHTUNG: noch echte Namen enthalten", "#fbdcdc"
+                text, state = "Achtung: Es sind noch echte Namen enthalten", history.LEAK
             elif res.hints:
-                status, color = f"{res.replaced} Stellen ersetzt – bitte Hinweise ansehen", "#fff4d6"
+                text, state = f"{count}, bitte Hinweise ansehen", history.CHANGED
             else:
-                status, color = f"{res.replaced} Stellen ersetzt", "#dff3e3"
-            problems += bool(res.error or res.leaks or res.hints)
-            item = QTreeWidgetItem([(res.target or res.source).name, status])
-            for c in range(2):
-                item.setBackground(c, QColor(color))
-            for text in ([res.error] if res.error else []) + res.leaks + res.hints:
-                item.addChild(QTreeWidgetItem(["", text]))
+                text, state = count, history.DONE
+            problems += state != history.DONE
+            item = QTreeWidgetItem([(res.target or res.source).name, text])
+            item.setIcon(1, theme.dot(state))
+            if state != history.DONE:
+                item.setForeground(1, QColor(theme.STATES[state][0]))
+            for note in ([res.error] if res.error else []) + res.leaks + res.hints:
+                child = QTreeWidgetItem(["", note])
+                child.setForeground(1, QColor(theme.MUTED))
+                child.setToolTip(1, note)
+                item.addChild(child)
             self.result_tree.addTopLevelItem(item)
         self.result_tree.expandAll()
-        self.result_tree.setColumnWidth(0, 380)
-        self.result_title.setText("Fertig" if not problems else "Fertig – bitte Hinweise ansehen")
-        self.result_info.setText("Bitte die Kopien vor dem Weitergeben kurz ansehen. Ersetzt werden nur "
-                                 "Namen – Geburtsdatum, Geschlecht, Adressen usw. bleiben stehen."
-                                 if not self.restoring else
-                                 "Diese Dateien enthalten wieder echte Namen.")
+        self.result_tree.setColumnWidth(0, 360)
+        self.result_title.setText("Fertig" if not problems else "Fertig, bitte Hinweise ansehen")
+        self.result_info.setText("Sieh die Kopien vor dem Weitergeben kurz an. Ersetzt werden nur Namen. "
+                                 "Geburtsdatum, Geschlecht, Adressen usw. bleiben stehen."
+                                 if not self.restoring else "Diese Dateien enthalten wieder echte Namen.")
         self._go("result")
-
-
-def check_item(checked: bool, data, enabled: bool = True) -> QTableWidgetItem:
-    item = QTableWidgetItem()
-    item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled if enabled
-                  else Qt.ItemFlag.NoItemFlags)
-    item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
-    item.setData(Qt.ItemDataRole.UserRole, data)
-    return item
-
-
-def make_table(headers: list[str], rows: int) -> QTableWidget:
-    table = QTableWidget(rows, len(headers))
-    table.setHorizontalHeaderLabels(headers)
-    table.verticalHeader().hide()
-    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-    header = table.horizontalHeader()
-    header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-    if headers[0] in ("Ersetzen", "Auswahl"):
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-    return table
 
 
 def make_app() -> QApplication:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
-    app.setStyle("Fusion")
-    palette = QPalette()                    # helles Aussehen, unabhängig vom Dunkelmodus
-    for role, color in ((QPalette.ColorRole.Window, "#f5f6f8"), (QPalette.ColorRole.Base, "#ffffff"),
-                        (QPalette.ColorRole.Text, "#1d2733"), (QPalette.ColorRole.WindowText, "#1d2733"),
-                        (QPalette.ColorRole.Button, "#ffffff"), (QPalette.ColorRole.ButtonText, "#1d2733"),
-                        (QPalette.ColorRole.AlternateBase, "#f5f6f8"),
-                        (QPalette.ColorRole.PlaceholderText, "#8a94a0")):
-        palette.setColor(role, QColor(color))
-    app.setPalette(palette)
-    app.setStyleSheet(STYLE)
+    theme.apply(app)
     return app
 
 
@@ -999,12 +1049,16 @@ def main() -> int:
     window = MainWindow()
     window.show()
     if "--selbsttest" in sys.argv:          # vom Build genutzt: funktioniert die fertige App wirklich?
-        from .detect import detect
+        from PySide6.QtGui import QFontDatabase
+
         from .blocks import Block
+        from .detect import detect
         from .names import PhraseIndex
         app.processEvents()
         hits = detect([Block("", 0, "Gestern rief Sabine Köhler aus Bonn an.")], PhraseIndex())
         if [h.raw for h in hits] != ["Sabine Köhler"]:
             return 3
-        return 0 if "Sabine Köhler" in pdf.self_test("Gestern rief Sabine Köhler aus Bonn an.") else 4
+        if "Sabine Köhler" not in pdf.self_test("Gestern rief Sabine Köhler aus Bonn an."):
+            return 4
+        return 0 if "IBM Plex Sans" in QFontDatabase.families() and not theme.icon("plus").isNull() else 5
     return app.exec()

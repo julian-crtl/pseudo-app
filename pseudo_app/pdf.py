@@ -473,6 +473,11 @@ def render(data: bytes, page: int, dpi: int) -> tuple[bytes, int, int, int]:
         return pix.samples, pix.width, pix.height, pix.stride
 
 
+def page_width(data: bytes, page: int) -> float:
+    with pymupdf.open(stream=data, filetype="pdf") as doc:
+        return doc[page].rect.width
+
+
 def page_count(data: bytes) -> int:
     with pymupdf.open(stream=data, filetype="pdf") as doc:
         return len(doc)

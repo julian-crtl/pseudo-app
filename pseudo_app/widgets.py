@@ -1,0 +1,551 @@
+"""Bausteine der Oberfläche: Knöpfe, Dialoge, Ablagefläche, PDF-Seite."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtWidgets import (
+    QAbstractItemView, QButtonGroup, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton,
+    QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+
+from . import engine, history, pdf, theme
+from .project import STYLE_CODE, STYLE_FAKE, list_projects
+from .resolver import Question
+
+
+def label(text: str, name: str = "", wrap: bool = True) -> QLabel:
+    w = QLabel(text)
+    w.setObjectName(name)
+    w.setWordWrap(wrap)
+    w.setTextFormat(Qt.TextFormat.PlainText)
+    return w
+
+
+def button(text: str, slot, primary: bool = False, icon: str = "", quiet: bool = False) -> QPushButton:
+    b = QPushButton(text)
+    b.setObjectName("primary" if primary else "quiet" if quiet else "")
+    if primary:
+        b.setDefault(True)
+    if icon:
+        b.setIcon(theme.icon(icon, theme.ON_ACCENT if primary else theme.ACCENT if quiet else theme.TEXT))
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    b.clicked.connect(lambda: slot())
+    return b
+
+
+def tool(text: str, icon: str, slot, checkable: bool = False) -> QToolButton:
+    b = QToolButton()
+    b.setText(text)
+    b.setIcon(theme.icon(icon, theme.TEXT, 21))
+    b.setIconSize(QSize(21, 21))
+    b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+    b.setFixedSize(76, 66)
+    b.setCheckable(checkable)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    if checkable:
+        b.toggled.connect(lambda on: b.setIcon(theme.icon(icon, theme.ON_ACCENT if on else theme.TEXT, 21)))
+    b.clicked.connect(lambda: slot())
+    return b
+
+
+def row(*items) -> QHBoxLayout:
+    box = QHBoxLayout()
+    box.setSpacing(10)
+    for item in items:
+        box.addStretch() if item is None else box.addWidget(item)
+    return box
+
+
+def ask(parent, title: str, text: str, yes: str, no: str) -> bool:
+    box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=parent)
+    ok = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
+    box.setDefaultButton(box.addButton(no, QMessageBox.ButtonRole.RejectRole))
+    box.exec()
+    return box.clickedButton() is ok
+
+
+def check_item(checked: bool, data, enabled: bool = True) -> QTableWidgetItem:
+    item = QTableWidgetItem()
+    item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                  if enabled else Qt.ItemFlag.ItemIsSelectable)
+    item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+    item.setData(Qt.ItemDataRole.UserRole, data)
+    return item
+
+
+def make_table(headers: list[str], stretch: dict[int, int], row_height: int = 46) -> QTableWidget:
+    """`stretch`: Spalte -> feste Breite; alle übrigen teilen sich den Platz."""
+    table = QTableWidget(0, len(headers))
+    table.setHorizontalHeaderLabels(headers)
+    table.verticalHeader().hide()
+    table.verticalHeader().setDefaultSectionSize(row_height)
+    table.setShowGrid(False)
+    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+    table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    header = table.horizontalHeader()
+    header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    header.setHighlightSections(False)
+    for c in range(len(headers)):
+        if c in stretch:
+            header.setSectionResizeMode(c, QHeaderView.ResizeMode.Fixed)
+            table.setColumnWidth(c, stretch[c])
+        else:
+            header.setSectionResizeMode(c, QHeaderView.ResizeMode.Stretch)
+    return table
+
+
+def style_combo(current: str = STYLE_CODE) -> QComboBox:
+    box = QComboBox()
+    box.addItem("Nummern (Person_001)", STYLE_CODE)
+    box.addItem("Ersatznamen (Clara Winterfeld)", STYLE_FAKE)
+    box.setCurrentIndex(box.findData(current))
+    return box
+
+
+class NameRow(QWidget):
+    """Zeile „Name … Pseudonym“, optional mit zweiter Zeile und Knopf."""
+
+    def __init__(self, name: str, code: str, note: str = "", action: tuple | None = None):
+        super().__init__()
+        self.setObjectName("clear")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(4, 9, 4, 9)
+        box.setSpacing(2)
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        left = label(name, "strong", wrap=False)
+        left.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        left.setToolTip(name)
+        top.addWidget(left, 1)
+        if action:
+            top.addWidget(button(action[0], action[1], quiet=True))
+        elif code:
+            top.addWidget(label(code, "code", wrap=False))
+        box.addLayout(top)
+        if note:
+            box.addWidget(label(note, "small"))
+
+
+def add_row(target: QListWidget, widget: QWidget, data=None) -> None:
+    item = QListWidgetItem()
+    item.setSizeHint(QSize(10, widget.sizeHint().height()))
+    item.setData(Qt.ItemDataRole.UserRole, data)
+    target.addItem(item)
+    target.setItemWidget(item, widget)
+
+
+# ---- Dialoge -------------------------------------------------------------
+class Dialog(QDialog):
+    def __init__(self, parent, title: str, width: int):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(width)
+        self.box = QVBoxLayout(self)
+        self.box.setContentsMargins(26, 24, 26, 22)
+        self.box.setSpacing(14)
+        self.box.addWidget(label(title, "subtitle"))
+
+
+class PasswordDialog(Dialog):
+    def __init__(self, parent, project_name: str):
+        super().__init__(parent, f"„{project_name}“ öffnen", 420)
+        self.edit = QLineEdit(echoMode=QLineEdit.EchoMode.Password, placeholderText="Passwort")
+        self.error = label("Das Passwort stimmt nicht.", "warntext")
+        self.error.hide()
+        self.box.addWidget(self.edit)
+        self.box.addWidget(self.error)
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Öffnen", self.accept, True)))
+
+    def wrong(self) -> None:
+        self.edit.clear()
+        self.error.show()
+        self.edit.setFocus()
+
+
+class NewProjectDialog(Dialog):
+    def __init__(self, parent):
+        super().__init__(parent, "Neues Projekt", 540)
+        self.name = QLineEdit(placeholderText="z. B. Geschäft1 oder Privat")
+        self.pw1 = QLineEdit(echoMode=QLineEdit.EchoMode.Password, placeholderText="mindestens 8 Zeichen")
+        self.pw2 = QLineEdit(echoMode=QLineEdit.EchoMode.Password)
+        self.style_box = style_combo()
+        self.error = label("", "warntext")
+        self.error.hide()
+        form = QFormLayout()
+        form.setSpacing(12)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for text, field in (("Projektname", self.name), ("Passwort", self.pw1),
+                            ("Passwort wiederholen", self.pw2), ("Pseudonyme", self.style_box)):
+            caption = label(text, wrap=False)
+            caption.setMinimumHeight(42)
+            caption.setBuddy(field)
+            form.addRow(caption, field)
+        self.box.addLayout(form)
+        self.box.addWidget(label("Bewahre das Passwort sicher auf. Ohne Passwort lassen sich die echten Namen "
+                                 "nicht wiederherstellen, auch nicht vom Entwickler.", "warn"))
+        self.box.addWidget(self.error)
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Anlegen", self.check, True)))
+
+    def check(self) -> None:
+        name = self.name.text().strip()
+        problem = ""
+        if not name:
+            problem = "Bitte einen Projektnamen eingeben."
+        elif name.casefold() in {n.casefold() for n, _ in list_projects()}:
+            problem = "Ein Projekt mit diesem Namen gibt es schon."
+        elif len(self.pw1.text()) < 8:
+            problem = "Das Passwort muss mindestens 8 Zeichen lang sein."
+        elif self.pw1.text() != self.pw2.text():
+            problem = "Die beiden Passwörter stimmen nicht überein."
+        if problem:
+            self.error.setText(problem)
+            self.error.show()
+        else:
+            self.accept()
+
+
+class QuestionDialog(Dialog):
+    """Eine Rückfrage: Ist das dieselbe Person?"""
+
+    def __init__(self, parent, question: Question):
+        super().__init__(parent, f"Wer ist „{question.raw}“?", 580)
+        self.group = QButtonGroup(self)
+        self.box.addWidget(label(question.text, "info"))
+        area, inner = QScrollArea(), QWidget()
+        inner.setObjectName("clear")
+        options = QVBoxLayout(inner)
+        options.setContentsMargins(0, 0, 6, 0)
+        options.setSpacing(8)
+        for person, reason in question.candidates:
+            option = QRadioButton(f"Dieselbe Person wie „{person.display}“\n{reason}")
+            self.group.addButton(option, person.id)
+            options.addWidget(option)
+        other = QRadioButton("Eine andere Person mit gleichem Namen" if question.same_name
+                             else "Eine andere, neue Person")
+        self.group.addButton(other, 0)
+        options.addWidget(other)
+        options.addStretch()
+        area.setWidget(inner)
+        area.setWidgetResizable(True)
+        area.setMinimumHeight(min(70 + 76 * len(question.candidates), 380))
+        self.box.addWidget(area)
+        self.ok = button("Weiter", self.accept, True)
+        self.ok.setEnabled(False)           # bewusst keine Vorauswahl
+        self.group.idClicked.connect(lambda _: self.ok.setEnabled(True))
+        self.box.addLayout(row(button("Vorgang abbrechen", self.reject), None, self.ok))
+
+    def person_id(self) -> int | None:
+        return self.group.checkedId() or None
+
+
+class DropArea(QFrame):
+    dropped = Signal(list)
+
+    def __init__(self, text: str = "Dateien oder Ordner hierher ziehen", height: int = 96):
+        super().__init__()
+        self.setObjectName("drop")
+        self.setAcceptDrops(True)
+        self.setMinimumHeight(height)
+        hint = label(text, "info")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        QVBoxLayout(self).addWidget(hint)
+
+    def _active(self, on: bool) -> None:
+        self.setProperty("active", "true" if on else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasUrls():
+            self._active(True)
+            event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._active(False)
+
+    def dropEvent(self, event) -> None:
+        self._active(False)
+        self.dropped.emit([Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()])
+
+
+class RestoreDialog(Dialog):
+    """Pseudonymisierte Dateien auswählen, die wieder echte Namen bekommen sollen."""
+
+    def __init__(self, parent):
+        super().__init__(parent, "Echte Namen wiederherstellen", 580)
+        self.setMinimumHeight(460)
+        self.paths: list[tuple[Path, Path]] = []
+        drop = DropArea()
+        drop.dropped.connect(self.add)
+        self.list = QListWidget()
+        self.list.setObjectName("plain")
+        self.ok = button("Weiter", self.accept, True)
+        self.ok.setEnabled(False)
+        self.box.addWidget(label("Welche pseudonymisierten Dateien sollen wieder echte Namen bekommen? Es entsteht "
+                                 "eine neue Kopie. Geschwärzte PDFs lassen sich nicht zurückübersetzen.", "info"))
+        self.box.addWidget(drop)
+        self.box.addLayout(row(button("Dateien auswählen …", self.pick), None))
+        self.box.addWidget(self.list, 1)
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), self.ok))
+
+    def add(self, inputs: list[Path]) -> None:
+        good, _ = engine.collect_paths(inputs)
+        known = {p for p, _ in self.paths}
+        self.paths += [(p, r) for p, r in good if p not in known]
+        self.list.clear()
+        self.list.addItems([str(r) for _, r in self.paths])
+        self.ok.setEnabled(bool(self.paths))
+
+    def pick(self) -> None:
+        names, _ = QFileDialog.getOpenFileNames(self, "Dateien auswählen", "",
+                                                "Excel, CSV und Word (*.xlsx *.xls *.csv *.docx *.doc)")
+        self.add([Path(n) for n in names])
+
+
+# ---- Dateibild und PDF-Seite ---------------------------------------------
+class FileImage(QWidget):
+    """Abbild der ausgewählten Datei: PDF als echte Seite, sonst eine Zeichnung.
+
+    Balken zeigen, ob die Datei schon pseudonymisiert ist.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.image, self.table, self.done = QImage(), False, False
+
+    def show_file(self, entry: history.FileRecord | None, done: bool) -> None:
+        self.image, self.done = QImage(), done
+        suffix = Path(entry.source).suffix.lower() if entry else ""
+        self.table = suffix in (".xlsx", ".xls", ".csv")
+        path = Path(entry.target if done else entry.source) if entry else None
+        if suffix == ".pdf" and path and path.exists():
+            try:
+                data, w, h, stride = pdf.render(path.read_bytes(), 0, 60)
+                self.image = QImage(data, w, h, stride, QImage.Format.Format_RGB888).copy()
+            except Exception:                   # nur ein Vorschaubild: dann eben die Zeichnung
+                pass
+        self.setVisible(entry is not None)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#111315"))
+        painter.drawRoundedRect(self.rect(), 6, 6)
+        painter.setClipRect(self.rect())
+        bar, line = QColor("#111111" if self.done else "#8d949c"), QColor("#c9ccd0")
+        if not self.image.isNull():
+            width = min(190, self.width() - 60)
+            target = QRectF((self.width() - width) / 2, 20, width, width * self.image.height() / self.image.width())
+            painter.drawImage(target, self.image)
+        elif self.table:
+            sheet = QRectF((self.width() - 200) / 2, 30, 200, 160)
+            painter.fillRect(sheet, QColor("white"))
+            painter.fillRect(QRectF(sheet.x(), sheet.y(), 200, 22), QColor("#e4e7ea"))
+            for i, w in enumerate((52, 44, 58, 40, 50)):
+                y = sheet.y() + 34 + i * 26
+                painter.fillRect(QRectF(sheet.x() + 14, y, w, 10), bar)
+                painter.fillRect(QRectF(sheet.x() + 96, y + 3, 36, 4), line)
+                painter.fillRect(QRectF(sheet.x() + 154, y + 3, 26, 4), line)
+                painter.fillRect(QRectF(sheet.x(), y + 18, 200, 1), QColor("#e4e7ea"))
+        else:
+            sheet = QRectF((self.width() - 176) / 2, 22, 176, 180)
+            painter.fillRect(sheet, QColor("white"))
+            for x, y, w, h, c in ((18, 18, 62, 11, bar), (18, 38, 78, 4, line), (18, 51, 60, 4, line),
+                                  (18, 72, 70, 9, QColor("#43484e")), (18, 95, 140, 4, line), (18, 111, 78, 4, line),
+                                  (102, 107, 54, 11, bar), (18, 124, 58, 11, bar), (82, 128, 76, 4, line),
+                                  (18, 144, 140, 4, line)):
+                painter.fillRect(QRectF(sheet.x() + x, sheet.y() + y, w, h), c)
+        painter.end()
+
+
+class PageView(QWidget):
+    """Eine PDF-Seite mit Balken. Eigene Balken lassen sich ziehen, verschieben und ändern."""
+    changed = Signal()                          # eigene Balken oder Auswahl haben sich geändert
+
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.image, self.bars, self.manual = QImage(), [], []
+        self.file, self.number, self.scale = None, 0, 1.5       # scale: Bildpunkte je PDF-Punkt
+        self.drawing = True
+        self.selected: int | None = None        # Nummer des ausgewählten eigenen Balkens
+        self.highlight = ""                     # Beschriftung, deren Balken umrandet werden
+        self._history: dict[tuple[int, int], list[list]] = {}
+        self._start: QPointF | None = None
+        self._current: QPointF | None = None
+        self._grab = ""                         # "neu", "schieben" oder Ecke "lo", "ro", "lu", "ru"
+        self._before: tuple = ()
+        self.set_drawing(True)
+
+    def set_drawing(self, on: bool) -> None:
+        self.drawing = on
+        self.setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
+
+    def show_page(self, file: engine.SourceFile, number: int, bars: list) -> None:
+        self.file, self.number, self.bars = file, number, bars
+        self.manual = file.manual.setdefault(number, [])
+        self.selected, self.highlight, self._start = None, "", None
+        self.set_scale(self.scale)
+        self.changed.emit()
+
+    def set_scale(self, scale: float) -> None:
+        self.scale = max(0.5, min(4.0, scale))
+        ratio = self.devicePixelRatioF()
+        data, width, height, stride = pdf.render(self.file.data, self.number, round(72 * self.scale * ratio))
+        self.image = QImage(data, width, height, stride, QImage.Format.Format_RGB888).copy()
+        self.image.setDevicePixelRatio(ratio)
+        self.setFixedSize(round(width / ratio), round(height / ratio))
+        self.update()
+
+    # ---- eigene Balken
+    def _stack(self) -> list[list]:
+        return self._history.setdefault((id(self.file), self.number), [])
+
+    def _remember(self) -> None:
+        self._stack().append(list(self.manual))
+
+    def can_undo(self) -> bool:
+        return bool(self.file and self._stack())
+
+    def undo(self) -> None:
+        if self.can_undo():
+            self.manual[:] = self._stack().pop()
+            self.selected = None
+            self._notify()
+
+    def remove(self, index: int | None = None) -> None:
+        index = self.selected if index is None else index
+        if index is not None and index < len(self.manual):
+            self._remember()
+            del self.manual[index]
+            self.selected = None
+            self._notify()
+
+    def select(self, index: int | None, highlight: str = "") -> None:
+        self.selected, self.highlight = index, highlight
+        self.update()
+
+    def _notify(self) -> None:
+        self.update()
+        self.changed.emit()
+
+    # ---- Zeichnen
+    def _screen(self, rect) -> QRectF:
+        z = self.scale
+        return QRectF(rect[0] * z, rect[1] * z, (rect[2] - rect[0]) * z, (rect[3] - rect[1]) * z)
+
+    def _corners(self, area: QRectF) -> dict[str, QPointF]:
+        return {"lo": area.topLeft(), "ro": area.topRight(), "lu": area.bottomLeft(), "ru": area.bottomRight()}
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.drawImage(0, 0, self.image)
+        blue = QColor(theme.SELECTION_BLUE)
+        for rect, text, angle in self.bars:
+            area = self._screen(rect)
+            painter.fillRect(area, QColor("black"))
+            painter.save()
+            painter.translate(area.center())
+            painter.rotate(-angle)
+            wide, high = (area.height(), area.width()) if angle in (90, 270) else (area.width(), area.height())
+            font = painter.font()
+            font.setPixelSize(max(5, int(min(high * 0.72, 1.7 * wide / max(len(text), 1)))))
+            painter.setFont(font)
+            painter.setPen(QColor("white"))
+            painter.drawText(QRectF(-wide / 2, -high / 2, wide, high), Qt.AlignmentFlag.AlignCenter, text)
+            painter.restore()
+            if self.highlight and text == self.highlight:
+                painter.setPen(QPen(blue, 2))
+                painter.drawRect(area.adjusted(-2, -2, 2, 2))
+        for i, rect in enumerate(self.manual):
+            area = self._screen(rect)
+            chosen = i == self.selected
+            painter.fillRect(area, QColor(0, 0, 0, 185 if chosen else 255))
+            if chosen:
+                painter.setPen(QPen(blue, 2))
+                painter.drawRect(area)
+                painter.setBrush(QColor("white"))
+                for corner in self._corners(area).values():
+                    painter.drawRect(QRectF(corner.x() - 4, corner.y() - 4, 8, 8))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self._grab == "neu" and self._start and self._current:
+            area = QRectF(self._start, self._current).normalized()
+            painter.fillRect(area, QColor(0, 0, 0, 185))
+            painter.setPen(QPen(blue, 2))
+            painter.drawRect(area)
+        painter.end()
+
+    # ---- Maus und Tastatur
+    def _hit(self, point: QPointF) -> int | None:
+        return next((i for i in reversed(range(len(self.manual)))
+                     if self._screen(self.manual[i]).contains(point)), None)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        point = self._start = self._current = event.position()
+        self._grab = "neu" if self.drawing else ""
+        if self.selected is not None:           # Griffe gehen immer vor
+            for name, corner in self._corners(self._screen(self.manual[self.selected])).items():
+                if abs(corner.x() - point.x()) <= 8 and abs(corner.y() - point.y()) <= 8:
+                    self._grab = name
+        if not self._grab:
+            self.selected = self._hit(point)
+            self._grab = "schieben" if self.selected is not None else ""
+        if self._grab not in ("", "neu"):
+            self._before = self.manual[self.selected]
+        self._notify()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._start is None:
+            return
+        self._current = event.position()
+        if self._grab not in ("", "neu"):
+            self.manual[self.selected] = self._moved()
+        self.update()
+
+    def _moved(self) -> tuple:
+        dx = (self._current.x() - self._start.x()) / self.scale
+        dy = (self._current.y() - self._start.y()) / self.scale
+        x0, y0, x1, y1 = self._before
+        if self._grab == "schieben":
+            return x0 + dx, y0 + dy, x1 + dx, y1 + dy
+        x0, x1 = (x0 + dx, x1) if self._grab[0] == "l" else (x0, x1 + dx)
+        y0, y1 = (y0 + dy, y1) if self._grab[1] == "o" else (y0, y1 + dy)
+        return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._start is None:
+            return
+        self._current = event.position()
+        if self._grab == "neu":
+            area = QRectF(self._start, self._current).normalized() & QRectF(self.rect())
+            if area.width() > 5 and area.height() > 5:
+                z = self.scale
+                self._remember()
+                self.manual.append((area.left() / z, area.top() / z, area.right() / z, area.bottom() / z))
+                self.selected = len(self.manual) - 1
+            else:                               # nur geklickt: Balken auswählen
+                self.selected = self._hit(self._current)
+        elif self._grab:
+            new = self._moved()
+            self.manual[self.selected] = self._before
+            if new != self._before and new[2] - new[0] > 2 and new[3] - new[1] > 2:
+                self._remember()
+                self.manual[self.selected] = new
+        self._start = self._current = None
+        self._grab = ""
+        self._notify()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.remove()
+        elif event.key() == Qt.Key.Key_Z and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.undo()
+        else:
+            super().keyPressEvent(event)

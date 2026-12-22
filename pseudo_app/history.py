@@ -30,6 +30,7 @@ class FileRecord:
     target: str = ""
     done_at: str = ""               # ISO-Zeit, leer = noch offen
     persons: int = 0
+    person_ids: list[int] = field(default_factory=list)
     leaks: int = 0
     problem: str = ""
     manual: dict[str, list] = field(default_factory=dict)   # selbst gezogene PDF-Balken je Seite
@@ -82,5 +83,6 @@ def record(files: dict[str, FileRecord], result, source=None) -> None:
         return
     entry.digest, entry.size, entry.modified = source.digest, source.size, source.modified
     entry.target, entry.done_at = str(result.target), datetime.now().isoformat(timespec="seconds")
-    entry.persons, entry.leaks = result.persons, len(result.leaks)
+    entry.person_ids, entry.leaks = sorted(result.person_ids), len(result.leaks)
+    entry.persons = len(entry.person_ids)
     entry.manual = {str(page): [list(r) for r in bars] for page, bars in source.manual.items() if bars}

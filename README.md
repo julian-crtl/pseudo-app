@@ -20,7 +20,7 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
 - In PDFs werden Namen geschwärzt und das Pseudonym auf den Balken geschrieben. Text und Bildpunkte darunter
   sind gelöscht, geschwärzte PDFs lassen sich daher nicht zurückübersetzen.
 - Scans liest die App per Texterkennung. Handschrift, Unterschriften und Stempel erkennt sie nicht: dafür kann man
-  in der Vorschau selbst Balken ziehen.
+  in der Vorschau selbst Balken ziehen, verschieben, in der Größe ändern und löschen.
 - Gleicher Name mit anderem Geburtsdatum: die App fragt nach. Dafür speichert sie Geburtsdaten in der
   verschlüsselten Projektdatei.
 - In Freitext-Zellen von Tabellen werden nur bekannte *vollständige* Namen ersetzt. Einzelne Nachnamen
@@ -41,3 +41,4 @@ danach im Repository unter „Releases“.
 ## Lizenzhinweis
 Für PDFs wird PyMuPDF verwendet (AGPL-3.0). Für die private Nutzung ist das unproblematisch. Soll die App
 weitergegeben oder verkauft werden, muss der Quellcode mitgegeben oder eine kommerzielle Lizenz gekauft werden.
+Die Schrift IBM Plex steht unter der SIL Open Font License (`pseudo_app/daten/schriften/LICENSE.txt`).

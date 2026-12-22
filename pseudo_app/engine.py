@@ -73,7 +73,7 @@ class FileResult:
     source: Path
     target: Path | None = None
     replaced: int = 0
-    persons: int = 0
+    person_ids: set[int] = field(default_factory=set)
     error: str = ""
     leaks: list[str] = field(default_factory=list)      # voller Name noch vorhanden
     hints: list[str] = field(default_factory=list)      # bitte ansehen
@@ -376,7 +376,7 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
             found = [h for h in hits.get(id(file), []) if h.ref and h.ref.pid is not None]
             spans = _document_spans(file, found, project, index, render)
             result.replaced = sum(map(len, spans.values()))
-            result.persons = len({h.ref.pid for h in found})
+            result.person_ids = {h.ref.pid for h in found}
             rows, notes, persons = None, [], {h.ref.pid for h in found}
             if file.is_pdf:
                 data = pdf.rewrite(file.data, file.blocks, spans, text_fn, file.manual)
@@ -386,8 +386,8 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
                 texts = docx.all_texts(data)
         else:
             edits, value_map = _table_edits(file, cells.get(id(file), []), project, result)
-            result.persons = len({s.ref.pid for h in cells.get(id(file), []) for s in h.segments
-                                  if s.ref and s.ref.pid is not None})
+            result.person_ids = {s.ref.pid for h in cells.get(id(file), []) for s in h.segments
+                                 if s.ref and s.ref.pid is not None}
             data, rows, notes = _apply_tables(file, edits, text_fn, value_map)
             texts = _csv_texts(rows) if rows is not None else xlsx_rewrite.all_texts(data)
             persons = set(project.persons)

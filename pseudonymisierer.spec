@@ -10,7 +10,8 @@ for package in ("spacy_legacy", "spacy_loggers", "srsly", "cymem", "preshed", "m
     datas += copy_metadata(package)
 hidden += ["spacy_legacy", "spacy_loggers", "srsly.msgpack.util", "cymem.cymem", "preshed.maps", "murmurhash.mrmr", "blis.py"]
 datas += collect_data_files("gender_guesser")
-datas += [("pseudo_app/daten/Latin.traineddata", "pseudo_app/daten")]
+datas += [("pseudo_app/daten/Latin.traineddata", "pseudo_app/daten"),
+          ("pseudo_app/daten/schriften", "pseudo_app/daten/schriften"), ("pseudo_app/daten/symbole", "pseudo_app/daten/symbole")]
 
 a = Analysis(["pseudo_app/__main__.py"], pathex=["."], datas=datas, binaries=binaries, hiddenimports=hidden,
              excludes=["tkinter", "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", "pytest", "xlwt",

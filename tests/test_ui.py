@@ -19,6 +19,7 @@ SHOTS = os.environ.get("PSEUDO_SHOTS")
 
 
 def shot(widget, name):
+    QApplication.processEvents()                # Anordnung erst fertig berechnen lassen
     if SHOTS:
         widget.grab().save(str(Path(SHOTS) / f"{name}.png"))
 
@@ -37,9 +38,16 @@ def window(monkeypatch):
     for kind in ("information", "warning", "critical"):
         monkeypatch.setattr(QMessageBox, kind, lambda *a, **k: pytest.fail(f"Meldung: {a[1:]}"))
     w = ui.MainWindow()
+    w.resize(1240, 800)
     w.show()
     yield app, w
     w.close()
+
+
+def make_open_file(folder):
+    path = folder / "Offene_Liste.csv"
+    path.write_text("Name;Ort\nTim Beispiel;Ulm\n", encoding="utf-8")
+    return path
 
 
 def states(w):
@@ -105,13 +113,39 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     assert w.stack.currentIndex() == 5
     view = w.page_view
     assert len(view.bars) == 5
-    for a, b in (((90, 400), (360, 500)), ((400, 600), (450, 640))):
-        QTest.mousePress(view, ui.Qt.MouseButton.LeftButton, pos=QPoint(*a))
-        QTest.mouseMove(view, QPoint(*b))
-        QTest.mouseRelease(view, ui.Qt.MouseButton.LeftButton, pos=QPoint(*b))
-    QTest.mouseClick(view, ui.Qt.MouseButton.LeftButton, pos=QPoint(420, 620))
-    assert len(view.manual) == 1                         # zweiter Balken wieder entfernt
+    z = view.scale
+
+    def drag(a, b):
+        a, b = QPoint(round(a[0] * z), round(a[1] * z)), QPoint(round(b[0] * z), round(b[1] * z))
+        QTest.mousePress(view, ui.Qt.MouseButton.LeftButton, pos=a)
+        QTest.mouseMove(view, b)
+        QTest.mouseRelease(view, ui.Qt.MouseButton.LeftButton, pos=b)
+
+    near = lambda rect, want: rect == pytest.approx(want, abs=1.5)
+    drag((60, 270), (230, 330))
+    drag((300, 600), (350, 640))
+    assert len(view.manual) == 2 and view.selected == 1
+    assert w.bar_list.count() == 4 + 2                   # vier Namen, zwei eigene Balken
+    w._set_tool(False)
+    drag((320, 620), (340, 650))                         # verschieben
+    assert near(view.manual[1], (320, 630, 370, 670))
+    drag((370, 670), (390, 700))                         # an der Ecke größer ziehen
+    assert near(view.manual[1], (320, 630, 390, 700))
+    w.undo_tool.click()
+    assert near(view.manual[1], (320, 630, 370, 670))
+    QTest.mouseClick(view, ui.Qt.MouseButton.LeftButton, pos=QPoint(round(340 * z), round(650 * z)))
+    QTest.keyClick(view, ui.Qt.Key.Key_Delete)
+    assert len(view.manual) == 1
+    w.page_view.undo()
+    assert len(view.manual) == 2
+    w.page_view.remove(1)
+    w._zoom(1.25)
+    assert view.width() == pytest.approx(595 * z * 1.25, abs=6) and near(view.manual[0], (60, 270, 230, 330))
+    w._zoom(0.8)
+    w._set_tool(True)
+    view.select(0)
     shot(w, "4_vorschau")
+    assert w.preview_name.width() >= w.preview_name.sizeHint().width() > 60
     w._turn(1)
     assert not w.page_next.isEnabled() and not view.manual
     w._turn(-1)
@@ -126,18 +160,35 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     # Projekt schließen, mit Passwort öffnen, zurückübersetzen
     w.show_files()
     assert states(w) == ["Pseudonymisiert"] * 6 and not w.next_button.isEnabled()
+    assert w.detail_name.text() == FILES[0] and w.detail_people.count() == 7
+    w.file_table.selectRow(5)
+    assert w.edit_button.text() == "Balken bearbeiten" and w.copy_button.isEnabled()
+    w.add_paths([make_open_file(tmp_path)])
+    w.file_table.clearSelection()
+    w.file_table.selectRow(5)
+    app.processEvents()
     shot(w, "6_dateiliste")
+    w.file_table.clearSelection()
+    w.file_table.selectRow(6)
+    w.remove_files()
     w.add_paths([out])                                  # eigene Kopien kommen nicht in die Liste
     assert w.file_table.rowCount() == 6
     w.show_start()
+    shot(w, "7_start")
+    shown = [b.text() for b in w.project_box.findChildren(ui.QPushButton) if b.isVisible()]
+    assert shown == ["Geschäft1", "Neues Projekt"]       # keine alten Knöpfe übrig
 
     def password():
         d = QApplication.activeModalWidget()
-        d.edit.setText("geheim123")
+        first = d.error.isHidden()
+        d.edit.setText("falsch" if first else "geheim123")
+        if not first:
+            shot(d, "8_passwort")
+        QTimer.singleShot(50 if first else 0, password if first else lambda: None)
         d.accept()
 
     QTimer.singleShot(50, password)
-    w.open_project()
+    w.project_buttons["Geschäft1"].click()
     assert len(w.store.project.persons) == 21
     w.show_files()
     assert states(w) == ["Pseudonymisiert"] * 6         # Stand ist gespeichert
@@ -160,3 +211,24 @@ def test_cloud_folder_warning(window, monkeypatch):
     from pseudo_app.engine import is_cloud_path
     assert is_cloud_path(Path("C:/Users/x/OneDrive/Dokumente"))
     assert not is_cloud_path(Path("C:/Users/x/Documents"))
+
+
+def test_fits_small_laptop(window):
+    """1366 x 768 bei 125 % Skalierung lässt etwa 1090 x 570 Punkte übrig."""
+    app, w = window
+    from pseudo_app.project import ProjectStore
+    w.store = ProjectStore.create("Klein", "geheim123")
+    w.show_files()
+    w.add_paths([TESTDATEN / n for n in FILES])
+    w.resize(1000, 560)
+    app.processEvents()
+    assert (w.width(), w.height()) == (1000, 560)
+    shot(w, "9_klein")
+    assert w.details.mapTo(w, w.details.rect().bottomRight()).x() < 1000
+    for item in (w.next_button, w.edit_button, w.remove_button, w.project_actions[1]):
+        assert item.isVisible() and item.width() >= item.sizeHint().width() - 2, item.text()
+    assert w.file_table.columnWidth(1) > 200
+    w.files = [ui.engine.load(TESTDATEN / FILES[1], Path(FILES[1]), w.store.project)]
+    w.show_columns()
+    app.processEvents()
+    assert w.tree.columnWidth(1) > 200 and w.tree.columnWidth(2) == 208
