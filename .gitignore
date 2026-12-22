@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+.pytest_cache/
+build/
+dist/
+.DS_Store
+# Niemals echte Daten oder Projektdateien hochladen:
+*.pseudo
+*.bak
+*.xls
+*.xlsx
+*.csv
+*.doc
+*.docx
+*.pdf
+!testdaten/01_kunden_einfach.xlsx
+!testdaten/02_mitarbeiter_schreibweisen_Max_Müller.xlsx
+!testdaten/03_teilnehmer_international.xlsx

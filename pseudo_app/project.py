@@ -1,0 +1,237 @@
+"""Projekt = Zuordnung Name <-> Pseudonym, mit Passwort verschlüsselt gespeichert."""
+from __future__ import annotations
+
+import base64
+import copy
+import json
+import os
+import re
+import secrets
+import shutil
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+
+from . import fakenames
+from .names import ParsedName, PhraseIndex, fold, parse_name
+
+STYLE_CODE = "code"
+STYLE_FAKE = "fake"
+FULL, FIRST, LAST = "full", "first", "last"
+
+_CODE = re.compile(r"(Person|Vorname|Nachname)_(\d{3,})(?!\d)")
+_CODE_PREFIX = {FULL: "Person", FIRST: "Vorname", LAST: "Nachname"}
+_SCRYPT = {"n": 2 ** 16, "r": 8, "p": 1}
+
+
+class WrongPassword(Exception):
+    pass
+
+
+@dataclass
+class Person:
+    id: int
+    first: str
+    last: str
+    gender: str = ""
+    fake_first: str = ""
+    fake_last: str = ""
+    aliases: list[str] = field(default_factory=list)    # Originalschreibweisen
+
+    @property
+    def name(self) -> ParsedName:
+        return ParsedName(self.first, self.last)
+
+    @property
+    def display(self) -> str:
+        return self.name.display
+
+
+@dataclass
+class Project:
+    name: str
+    style: str = STYLE_CODE
+    next_id: int = 1
+    persons: dict[int, Person] = field(default_factory=dict)
+    ignored: list[str] = field(default_factory=list)            # Schlüssel, die keine Namen sind
+    column_rules: dict[str, str] = field(default_factory=dict)  # gemerkte Spaltenentscheidungen
+    last_output: str = ""
+
+    # ---- Personen -------------------------------------------------------
+    def key_index(self) -> dict[str, int]:
+        index: dict[str, int] = {}
+        for person in self.persons.values():
+            for key in [person.name.key] + [parse_name(a).key for a in person.aliases]:
+                index.setdefault(key, person.id)
+        return index
+
+    def add_person(self, name: ParsedName, raw: str, gender: str = "") -> Person:
+        person = Person(self.next_id, name.first, name.last, gender or name.gender)
+        person.fake_first, person.fake_last = self._new_fake(person.gender, name)
+        self.next_id += 1
+        self.persons[person.id] = person
+        self.add_alias(person, raw)
+        return person
+
+    def add_alias(self, person: Person, raw: str) -> None:
+        if raw not in person.aliases:
+            person.aliases.append(raw)
+        name = parse_name(raw)
+        # Ein vollständigerer Name wird zur Hauptschreibweise ("M. Müller" -> "Max Müller").
+        if name.completeness > person.name.completeness:
+            person.first, person.last = name.first, name.last
+
+    def _taken(self) -> tuple[set[str], set[str]]:
+        """(vergebene Ersatz-Nachnamen, echte Namensteile), einmal berechnet und dann ergänzt."""
+        if "_taken_cache" not in self.__dict__:
+            used = {fold(p.fake_last) for p in self.persons.values()}
+            real = {t for p in self.persons.values() for t in p.name.tokens}
+            self.__dict__["_taken_cache"] = (used, real)
+        return self.__dict__["_taken_cache"]
+
+    def _new_fake(self, gender: str, name: ParsedName) -> tuple[str, str]:
+        used, real = self._taken()
+        real.update(name.tokens)
+        pool = {"m": fakenames.MALE, "f": fakenames.FEMALE}.get(gender, fakenames.NEUTRAL)
+        first = secrets.choice([f for f in pool if fold(f) not in real] or pool)
+        # Der Ersatz-Nachname ist je Projekt einmalig, sonst wäre er nicht umkehrbar.
+        free = [n for n in fakenames.LAST if fold(n) not in used and fold(n) not in real]
+        last = secrets.choice(free) if free else ""
+        attempts = 0
+        while not last:
+            attempts += 1
+            parts = [secrets.choice(fakenames.FRONT) + secrets.choice(fakenames.BACK)
+                     for _ in range(1 + attempts // 20)]    # wird es eng: Doppelnamen
+            if fold("-".join(parts)) not in used and not any(fold(p) in real for p in parts):
+                last = "-".join(parts)
+        used.add(fold(last))
+        return first, last
+
+    # ---- Ersetzen und Zurückübersetzen ----------------------------------
+    def pseudonym(self, pid: int, kind: str = FULL, style: str | None = None) -> str:
+        person = self.persons[pid]
+        if (style or self.style) == STYLE_CODE:
+            return f"{_CODE_PREFIX[kind]}_{pid:03d}"
+        return {FULL: f"{person.fake_first} {person.fake_last}",
+                FIRST: person.fake_first, LAST: person.fake_last}[kind]
+
+    def real_index(self) -> PhraseIndex:
+        """Alle bekannten echten Namen (nur mehrteilige, einzelne Wörter sind zu unsicher)."""
+        index = PhraseIndex()
+        for person in self.persons.values():
+            for name in [person.name] + [parse_name(a) for a in person.aliases]:
+                if name.first_tokens:
+                    index.add_name(name, person.id)
+        return index
+
+    def fake_index(self) -> PhraseIndex:
+        index = PhraseIndex()
+        for person in self.persons.values():
+            index.add_name(ParsedName(person.fake_first, person.fake_last), person.id)
+        return index
+
+    def person_by_fake_last(self) -> dict[str, Person]:
+        return {" ".join(ParsedName("", p.fake_last).tokens): p for p in self.persons.values()}
+
+    def restore_codes(self, text: str) -> str:
+        def original(match: re.Match) -> str:
+            person = self.persons.get(int(match.group(2)))
+            if person is None:
+                return match.group()
+            return {"Person": person.display, "Vorname": person.first,
+                    "Nachname": person.last}[match.group(1)]
+        return _CODE.sub(original, text) if "_" in text else text
+
+    @staticmethod
+    def is_code(text: str) -> bool:
+        return bool(_CODE.fullmatch(text.strip()))
+
+    def clone(self) -> "Project":
+        return copy.deepcopy(self)
+
+
+# ---- Speicherung ---------------------------------------------------------
+def data_dir() -> Path:
+    """Lokaler Programmordner. Bewusst nicht "Dokumente": der liegt oft in OneDrive."""
+    override = os.environ.get("PSEUDO_DATA_DIR")
+    if override:
+        base = Path(override)
+    elif sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Pseudonymisierer"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support" / "Pseudonymisierer"
+    else:
+        base = Path.home() / ".pseudonymisierer"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+class ProjectStore:
+    """Eine Projektdatei: offener Kopf (Name, Salz), Inhalt mit AES-256-GCM verschlüsselt."""
+
+    def __init__(self, path: Path, project: Project, key: bytes, head: dict):
+        self.path, self.project, self._key, self._head = path, project, key, head
+
+    @staticmethod
+    def _derive(password: str, head: dict) -> bytes:
+        return Scrypt(salt=base64.b64decode(head["salt"]), length=32,
+                      n=head["n"], r=head["r"], p=head["p"]).derive(password.encode("utf-8"))
+
+    @classmethod
+    def create(cls, name: str, password: str, style: str = STYLE_CODE) -> "ProjectStore":
+        safe = re.sub(r"[^\w\- ]", "_", name).strip() or "Projekt"
+        path, n = data_dir() / f"{safe}.pseudo", 2
+        while path.exists():
+            path, n = data_dir() / f"{safe} ({n}).pseudo", n + 1
+        head = {"format": 1, "name": name,
+                "salt": base64.b64encode(secrets.token_bytes(16)).decode(), **_SCRYPT}
+        store = cls(path, Project(name, style), cls._derive(password, head), head)
+        store.save()
+        return store
+
+    @classmethod
+    def open(cls, path: Path, password: str) -> "ProjectStore":
+        doc = json.loads(path.read_text("utf-8"))
+        head = doc["head"]
+        key = cls._derive(password, head)
+        try:
+            plain = AESGCM(key).decrypt(base64.b64decode(doc["nonce"]),
+                                        base64.b64decode(doc["data"]), cls._aad(head))
+        except InvalidTag:
+            raise WrongPassword from None
+        data = json.loads(plain)
+        data["persons"] = {int(k): Person(**v) for k, v in data["persons"].items()}
+        return cls(path, Project(**data), key, head)
+
+    @staticmethod
+    def _aad(head: dict) -> bytes:
+        return json.dumps(head, sort_keys=True).encode()
+
+    def save(self) -> None:
+        nonce = secrets.token_bytes(12)
+        plain = json.dumps(asdict(self.project), ensure_ascii=False).encode("utf-8")
+        data = AESGCM(self._key).encrypt(nonce, plain, self._aad(self._head))
+        doc = {"head": self._head, "nonce": base64.b64encode(nonce).decode(),
+               "data": base64.b64encode(data).decode()}
+        tmp = self.path.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+            f.flush()
+            os.fsync(f.fileno())
+        if self.path.exists():      # letzte Fassung als Sicherheitskopie behalten
+            shutil.copy2(self.path, self.path.with_suffix(".bak"))
+        os.replace(tmp, self.path)
+
+
+def list_projects() -> list[tuple[str, Path]]:
+    found = []
+    for path in sorted(data_dir().glob("*.pseudo")):
+        try:
+            found.append((json.loads(path.read_text("utf-8"))["head"]["name"], path))
+        except (ValueError, KeyError, OSError):
+            continue
+    return found

@@ -1,0 +1,234 @@
+"""Tabellen einlesen (xlsx, xls, csv) und Namensspalten am Titel erkennen."""
+from __future__ import annotations
+
+import csv
+import io
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import openpyxl
+import xlrd
+from openpyxl.utils import get_column_letter
+
+from .names import fold, words
+from .project import FIRST, FULL, LAST
+
+NONE = "none"
+TABLE_SUFFIXES = {".xlsx", ".xls", ".csv"}
+
+_FULL = {"name", "namen", "vollername", "vollstaendigername", "vorundnachname", "vorundzuname",
+         "vornameundnachname", "vornamenachname", "vornamename", "namevorname", "nachnamevorname",
+         "nameundvorname", "nachnameundvorname", "nachundvorname", "personenname", "kundenname",
+         "mitarbeitername", "patientenname", "teilnehmername", "fullname", "nameperson"}
+_FIRST = {"vorname", "vornamen", "rufname", "firstname"}
+_LAST = {"nachname", "nachnamen", "familienname", "zuname", "lastname", "surname"}
+_ROLE = re.compile(
+    r"(?:kund|mitarbeiter|teilnehmer|patient|klient|mandant|ansprechpartner|person|bewerber|"
+    r"betreuer|sachbearbeiter|vertreter|angestellte|schueler|mitglied|mieter|inhaber|"
+    r"geschaeftsfuehrer|kontaktperson|versicherte|proband|empfaenger|auftraggeber|bearbeiter)"
+    r"(?:e|er|in|innen|n|en|r)*")
+_GENDER = {"geschlecht", "gender", "sex", "anrede"}
+_OTHER = re.compile(r"(?:geb|geburt|datum|adresse|strasse|ort|plz|telefon|tel|mail|email|betrag|"
+                    r"nr|nummer|id|bemerkung|notiz|status|alter|preis|summe|land|stadt).*")
+_NOT_PERSON = re.compile(r"(?:firm|datei|produkt|projekt|strass|orts|artikel|kurs|blatt|marke|"
+                         r"unternehmen|abteilung|bank|stadt|land).*")
+
+
+def normalize_header(text) -> str:
+    return "".join(w for w in words(fold(str(text))) if not w.isdigit()) if text is not None else ""
+
+
+def classify_header(text) -> str | None:
+    """full/first/last, "gender", "maybe" (unsicher), "other" (bekannt, kein Name) oder None."""
+    h = normalize_header(text)
+    if not h or len(h) > 40:
+        return None
+    if h in _FULL:
+        return FULL
+    if h in _FIRST:
+        return FIRST
+    if h in _LAST:
+        return LAST
+    if h in _GENDER:
+        return "gender"
+    if _ROLE.fullmatch(h):
+        return FULL
+    if "name" in h and not _NOT_PERSON.match(h):
+        return "maybe"
+    if _OTHER.fullmatch(h):
+        return "other"
+    return None
+
+
+def looks_like_names(values: list[str]) -> bool:
+    """Grober Hinweis: überwiegend 2–4 großgeschriebene Wörter ohne Ziffern."""
+    texts = [v for v in values if v.strip()][:200]
+    if len(texts) < 2:
+        return False
+    good = 0
+    for t in texts:
+        w = words(t)
+        if 2 <= len(w) <= 4 and not any(c.isdigit() for c in t) and w[0][0].isupper() \
+                and w[-1][0].isupper():
+            good += 1
+    return good / len(texts) >= 0.7
+
+
+@dataclass
+class Column:
+    index: int              # 0-basiert
+    header: str
+    kind: str               # full / first / last / none
+    sure: bool
+    examples: list[str]
+    note: str = ""
+
+
+@dataclass
+class Table:
+    """Ein Tabellenblatt (oder eine CSV-Datei)."""
+    name: str
+    rows: list[list]
+    hidden: bool = False
+    header_row: int = -1    # -1 = keine Kopfzeile erkannt
+    columns: list[Column] = field(default_factory=list)
+    gender_col: int | None = None
+
+    @property
+    def data_start(self) -> int:
+        return self.header_row + 1
+
+    def text(self, row: int, col: int) -> str | None:
+        cells = self.rows[row]
+        value = cells[col] if col < len(cells) else None
+        return value if isinstance(value, str) else None
+
+    def detect(self, rules: dict[str, str]) -> None:
+        best = 0
+        for r, cells in enumerate(self.rows[:30]):
+            score = sum(1 for c in cells if isinstance(c, str)
+                        and (classify_header(c) or normalize_header(c) in rules))
+            if score > best:
+                best, self.header_row = score, r
+        header = self.rows[self.header_row] if self.header_row >= 0 else []
+        width = max((len(r) for r in self.rows), default=0)
+        for c in range(width):
+            title = header[c] if c < len(header) and header[c] is not None else ""
+            values = [v for r in range(self.data_start, len(self.rows))
+                      if (v := self.text(r, c)) and v.strip()]
+            found = classify_header(title)
+            if found == "gender" and self.gender_col is None:
+                self.gender_col = c
+            if not values:
+                continue
+            col = Column(c, str(title).strip() or f"Spalte {get_column_letter(c + 1)}",
+                         NONE, True, list(dict.fromkeys(values))[:3])
+            remembered = rules.get(normalize_header(title)) if title else None
+            if remembered:
+                col.kind, col.note = remembered, "wie zuletzt gewählt"
+            elif found in (FULL, FIRST, LAST):
+                col.kind = found
+            elif found == "maybe":
+                col.sure = False
+                col.kind = FULL if looks_like_names(values) else NONE
+                col.note = "Titel klingt nach einem Namen – bitte prüfen"
+            elif found is None and looks_like_names(values):
+                col.sure = False
+                col.note = "Inhalt sieht nach Namen aus – bitte prüfen"
+            self.columns.append(col)
+        # Üblich im Deutschen: "Name" neben "Vorname" meint den Nachnamen.
+        kinds = {c.kind for c in self.columns}
+        if FIRST in kinds and LAST not in kinds:
+            for col in self.columns:
+                if normalize_header(col.header) in ("name", "namen") and not col.note:
+                    col.kind = LAST
+
+
+# ---- Lesen ---------------------------------------------------------------
+def read_xlsx(source) -> list[Table]:
+    book = openpyxl.load_workbook(source, data_only=True)
+    try:
+        return [Table(ws.title, [list(r) for r in ws.iter_rows(values_only=True, min_row=1, min_col=1)],
+                      hidden=ws.sheet_state != "visible") for ws in book.worksheets]
+    finally:
+        book.close()
+
+
+def xls_to_xlsx(path: Path) -> bytes:
+    """Altes .xls in .xlsx umwandeln (Werte, Datumsformate, Spaltenbreiten)."""
+    old = xlrd.open_workbook(str(path), formatting_info=True)
+    new = openpyxl.Workbook()
+    new.remove(new.active)
+    for sheet in old.sheets():
+        ws = new.create_sheet(sheet.name)
+        if sheet.visibility:
+            ws.sheet_state = "hidden"
+        for c, info in sheet.colinfo_map.items():
+            if c < 256 and info.width:
+                ws.column_dimensions[get_column_letter(c + 1)].width = info.width / 256
+        for r in range(sheet.nrows):
+            for c in range(sheet.ncols):
+                cell = sheet.cell(r, c)
+                if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
+                    continue
+                value, fmt = cell.value, None
+                if cell.ctype == xlrd.XL_CELL_DATE:
+                    try:
+                        value = datetime(*xlrd.xldate_as_tuple(value, old.datemode))
+                        fmt = "DD.MM.YYYY" if value.time().isoformat() == "00:00:00" \
+                            else "DD.MM.YYYY HH:MM"
+                    except (ValueError, xlrd.XLDateError):
+                        pass
+                elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
+                    value = bool(value)
+                elif cell.ctype == xlrd.XL_CELL_ERROR:
+                    value = xlrd.error_text_from_code.get(value, "#WERT!")
+                target = ws.cell(r + 1, c + 1, value)
+                if isinstance(value, str) and value.startswith("="):
+                    target.data_type = "s"
+                if fmt:
+                    target.number_format = fmt
+                font = old.font_list[old.xf_list[cell.xf_index].font_index]
+                if font.bold:
+                    target.font = openpyxl.styles.Font(bold=True)
+    out = io.BytesIO()
+    new.save(out)
+    return out.getvalue()
+
+
+@dataclass
+class CsvFormat:
+    encoding: str
+    delimiter: str
+    newline: str
+
+
+def read_csv(path: Path) -> tuple[Table, CsvFormat]:
+    data = path.read_bytes()
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        encoding = "utf-16"
+    elif data[:3] == b"\xef\xbb\xbf":
+        encoding = "utf-8-sig"
+    else:
+        try:
+            data.decode("utf-8")
+            encoding = "utf-8"
+        except UnicodeDecodeError:
+            encoding = "cp1252"
+    text = data.decode(encoding, errors="strict" if encoding != "cp1252" else "replace")
+    sample = [line for line in text.splitlines()[:20] if line.strip()]
+    # Trennzeichen: das, welches in den meisten Zeilen gleich oft vorkommt.
+    def score(d: str) -> tuple[int, int]:
+        counts = [len(next(csv.reader([line], delimiter=d))) - 1 for line in sample]
+        top = max(counts, default=0)
+        return (counts.count(top) if top else 0, top)
+    delimiter = max(";\t,|", key=score)
+    rows = [list(r) for r in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)]
+    return Table(path.name, rows), CsvFormat(encoding, delimiter, "\r\n" if "\r\n" in text else "\n")
+
+
+def write_csv(path: Path, rows: list[list], fmt: CsvFormat) -> None:
+    with open(path, "w", encoding=fmt.encoding, newline="") as f:
+        csv.writer(f, delimiter=fmt.delimiter, lineterminator=fmt.newline).writerows(rows)
