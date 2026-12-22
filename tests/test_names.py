@@ -1,10 +1,8 @@
-from collections import Counter
-
 import pytest
 
 from pseudo_app.names import PhraseIndex, parse_name, similarity_reason, split_people
 from pseudo_app.project import Project, ProjectStore, WrongPassword
-from pseudo_app.resolver import Resolver
+from pseudo_app.resolver import Mentions, Resolver
 
 
 @pytest.mark.parametrize("a,b", [
@@ -40,11 +38,12 @@ def test_initial_after_title_is_kept():
 
 
 def test_split_people():
-    names = lambda t: [x for ok, x in split_people(t) if ok]
+    names = lambda t: [name for name, _ in split_people(t) if name]
     assert names("Anna Schmidt und Peter Wagner") == ["Anna Schmidt", "Peter Wagner"]
     assert names("Max und Anna Müller") == ["Max Müller", "Anna Müller"]
     assert names("Müller, Max; Schmidt, Anna") == ["Müller, Max", "Schmidt, Anna"]
-    assert "".join(x for _, x in split_people("A B / C D")) == "A B / C D"
+    for text in ("A B / C D", "Max und Anna Müller", " Eva Lang ; "):
+        assert "".join(x for _, x in split_people(text)) == text
 
 
 def test_phrase_index():
@@ -54,11 +53,19 @@ def test_phrase_index():
     assert r("Akte Max Müllers, MÜLLER, MAX") == "Akte X Ys, X Y"
     assert r("max.mueller@example.com") == "X_Y@example.com"
     assert r("Akte_Max_Müller_2024") == "Akte_X_Y_2024"
+    assert r("Max Müller-Schmidt") == "Max Müller-Schmidt"     # andere Person
+    assert r("Akte-Max-Müller-Vertrag") == "Akte-X_Y-Vertrag"
+    index.add_name(parse_name("Max Müller"), 2)                # Namensvetter
+    assert index.replace("Max Müller", lambda pids: str(pids)) == "(1, 2)"
     assert r("Maximilian Müller, Max. Müllerstraße".replace(",", ";")) == "Maximilian Müller; Max. Müllerstraße"
 
 
 def resolve(project, *names, answers=()):
-    r, answers = Resolver(project, Counter(names), {}), list(answers)
+    """names: Text oder Dict mit den Angaben für Mentions.add"""
+    mentions, answers = Mentions(), list(answers)
+    for n in names:
+        mentions.add(**(n if isinstance(n, dict) else {"raw": n}))
+    r = Resolver(project, mentions)
     while q := r.next_question():
         choice = answers.pop(0)
         r.answer(q.candidates[choice][0].id if choice is not None else None)
@@ -111,3 +118,72 @@ def test_fake_names_when_list_is_used_up():
     r = resolve(Project("p"), *[f"Vor{i * 7919}x {n}" for i, n in enumerate(fakenames.LAST)])
     fakes = {p.fake_last for p in r.project.persons.values()}
     assert len(fakes) == len(r.project.persons) == len(set(fakenames.LAST))
+
+
+def born(raw, birth, **more):
+    return {"raw": raw, "birth": birth, **more}
+
+
+def test_same_name_other_birthday_asks():
+    a, b = born("Thomas Weber", "1970-02-01"), born("Weber, Thomas", "1999-09-30")
+    two = resolve(Project("p"), a, b, answers=[None]).project
+    assert len(two.persons) == 2
+    assert len(resolve(two, a, b).project.persons) == 2                 # nicht noch einmal fragen
+    one = resolve(Project("p"), a, b, answers=[0]).project
+    assert len(one.persons) == 1 and len(resolve(one, a, b).project.persons) == 1
+    # Ohne Geburtsdatum ist bei Namensvettern unklar, wer gemeint ist
+    r = resolve(two, "Thomas Weber", answers=[1])
+    assert len(r.project.persons) == 2
+    # Bisher ohne Datum bekannt: gleiche Person, Datum wird ergänzt
+    r = resolve(resolve(Project("p"), "Thomas Weber").project, a)
+    assert r.project.persons[1].births == ["1970-02-01"]
+
+
+def test_namesakes_in_text_and_round_trip():
+    p = resolve(Project("p"), born("Thomas Weber", "1970-02-01"), born("Thomas Weber", "1999-09-30"),
+                answers=[None]).project
+    text = p.real_index().replace("Anruf Thomas Weber", p.pseudonyms)
+    assert text == "Anruf Person_001 oder Person_002"
+
+
+def test_mr_and_mrs_are_different():
+    r = resolve(Project("p"), "Max Müller", "Maria Müller", "Herr Müller", "Frau Müller", answers=[0, 0])
+    by = {p.display: p.aliases for p in r.project.persons.values()}
+    assert "Herr Müller" in by["Max Müller"] and "Frau Müller" in by["Maria Müller"]
+    r = resolve(r.project, "Herr Müller", "Frau Müller")                # Antworten gemerkt
+    assert len(r.project.persons) == 2
+
+
+def test_new_possibility_asks_again():
+    p = resolve(Project("p"), "Max Müller", "M. Müller", answers=[0]).project
+    p = resolve(p, "M. Müller").project
+    p = resolve(p, "Moritz Müller").project                             # kein Bezug zu Max
+    assert len(p.persons) == 2
+    resolve(p, "M. Müller", answers=[1])
+
+
+def test_short_name_in_document_uses_same_document():
+    text = lambda raw, file: {"raw": raw, "file": file, "prose": True}
+    r = resolve(Project("p"), text("Max Müller", "a"), text("Paul Müller", "b"),
+                text("Herr Müller", "a"), text("Herr Müller", "b"))
+    assert {x.prose_file: x.pid for x in r._queue if x.prose_file} == {"a": 1, "b": 2}
+
+
+def test_old_project_file_still_opens():
+    """Projekte aus Version 0.1 kennen weder Geburtsdaten noch gemerkte Entscheidungen."""
+    from pseudo_app import project as m
+    store = ProjectStore.create("Alt", "geheim123")
+    store.project = resolve(store.project, "Max Müller").project
+    original = m.asdict
+    def old(p):
+        d = original(p)
+        d.pop("decisions")
+        for x in d["persons"].values():
+            x.pop("births")
+        return d
+    m.asdict = old
+    try:
+        store.save()
+    finally:
+        m.asdict = original
+    assert ProjectStore.open(store.path, "geheim123").project.persons[1].births == []

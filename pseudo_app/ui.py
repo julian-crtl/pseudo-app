@@ -14,13 +14,13 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget)
 
 from . import __version__, engine
-from .names import parse_name
 from .project import (FIRST, FULL, LAST, STYLE_CODE, STYLE_FAKE, ProjectStore, WrongPassword,
                       list_projects)
-from .resolver import Question, Resolver
+from .resolver import Question, Resolver, german_date
 from .tables import NONE
 
 APP_NAME = "Pseudonymisierer"
+PAGES = ["start", "files", "columns", "suggestions", "review", "result"]
 KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (FIRST, "Vorname"), (LAST, "Nachname")]
 
 STYLE = """
@@ -158,9 +158,8 @@ class QuestionDialog(QDialog):
         self.choice: int | None = None
         self.group = QButtonGroup(self)
         box = QVBoxLayout(self)
-        times = "einmal" if question.count == 1 else f"{question.count}-mal"
         box.addWidget(label(f"Wer ist „{question.raw}“?", "title"))
-        box.addWidget(label(f"Der Name kommt {times} vor und ähnelt einem bekannten Namen.", "info"))
+        box.addWidget(label(question.text, "info"))
         area, inner = QScrollArea(), QWidget()
         inner.setObjectName("page")
         options = QVBoxLayout(inner)
@@ -168,7 +167,8 @@ class QuestionDialog(QDialog):
             option = QRadioButton(f"Dieselbe Person wie „{person.display}“\n{reason}")
             self.group.addButton(option, person.id)
             options.addWidget(option)
-        other = QRadioButton("Eine andere, neue Person")
+        other = QRadioButton("Eine andere Person mit gleichem Namen" if question.same_name
+                             else "Eine andere, neue Person")
         self.group.addButton(other, 0)
         options.addWidget(other)
         options.addStretch()
@@ -224,7 +224,7 @@ class MainWindow(QMainWindow):
         self.store: ProjectStore | None = None
         self.paths: list[tuple[Path, Path]] = []
         self.files: list[engine.SourceFile] = []
-        self.hits: list[engine.CellHit] = []
+        self.scan: engine.Scan | None = None
         self.resolver: Resolver | None = None
         self.load_errors: list[engine.FileResult] = []
         self.busy: QProgressDialog | None = None
@@ -233,6 +233,7 @@ class MainWindow(QMainWindow):
         self._build_start()
         self._build_files()
         self._build_columns()
+        self._build_suggestions()
         self._build_review()
         self._build_result()
         self.show_start()
@@ -249,6 +250,9 @@ class MainWindow(QMainWindow):
         box.addWidget(sub)
         self.stack.addWidget(page)
         return box, head, sub
+
+    def _go(self, page: str) -> None:
+        self.stack.setCurrentIndex(PAGES.index(page))
 
     def _run(self, text: str, job, done, total: int = 0) -> None:
         """Lange Arbeit im Hintergrund, Oberfläche bleibt bedienbar."""
@@ -288,7 +292,7 @@ class MainWindow(QMainWindow):
         box.addWidget(label(f"Version {__version__}", "info"))
 
     def show_start(self) -> None:
-        self.store, self.files, self.hits, self.resolver = None, [], [], None
+        self.store, self.files, self.scan, self.resolver = None, [], None, None
         self.paths = []
         self.project_list.clear()
         for name, path in list_projects():
@@ -298,7 +302,7 @@ class MainWindow(QMainWindow):
         if self.project_list.count():
             self.project_list.setCurrentRow(0)
         self.open_button.setEnabled(self.project_list.count() > 0)
-        self.stack.setCurrentIndex(0)
+        self._go("start")
 
     def show_data_dir(self) -> None:
         from .project import data_dir
@@ -357,7 +361,7 @@ class MainWindow(QMainWindow):
         self.style_box.setCurrentIndex(self.style_box.findData(self.store.project.style))
         self.mode_do.setChecked(True)
         self._update_files()
-        self.stack.setCurrentIndex(1)
+        self._go("files")
 
     def _update_files(self) -> None:
         self.file_list.clear()
@@ -366,7 +370,7 @@ class MainWindow(QMainWindow):
         self.style_box.setEnabled(self.mode_do.isChecked())
         self.files_info.setText(
             f"{len(self.store.project.persons) if self.store else 0} bekannte Personen. "
-            "Unterstützt werden derzeit Excel (.xlsx, .xls) und CSV. "
+            "Unterstützt werden derzeit Excel (.xlsx, .xls), CSV und Word (.docx, .doc). "
             "Die Originaldateien werden nie verändert.")
 
     def add_paths(self, inputs: list[Path]) -> None:
@@ -377,12 +381,12 @@ class MainWindow(QMainWindow):
         if other:
             names = "\n".join(p.name for p in other[:10]) + ("\n…" if len(other) > 10 else "")
             QMessageBox.information(self, "Nicht unterstützte Dateien",
-                                    "Diese Dateien werden NICHT verarbeitet (Word und PDF folgen in "
-                                    f"einer späteren Version):\n\n{names}")
+                                    "Diese Dateien werden NICHT verarbeitet (PDF folgt in einer "
+                                    f"späteren Version):\n\n{names}")
 
     def pick_files(self) -> None:
         names, _ = QFileDialog.getOpenFileNames(self, "Dateien auswählen", "",
-                                                "Tabellen (*.xlsx *.xls *.csv)")
+                                                "Excel, CSV und Word (*.xlsx *.xls *.csv *.docx *.doc)")
         if names:
             self.add_paths([Path(n) for n in names])
 
@@ -400,9 +404,9 @@ class MainWindow(QMainWindow):
         dialog.setWindowTitle("Bekannte Namen")
         dialog.resize(760, 480)
         persons = list(self.store.project.persons.values())
-        table = make_table(["Echter Name", "Nummer", "Ersatzname", "Gefundene Schreibweisen"], len(persons))
+        table = make_table(["Echter Name", "Geburtsdatum", "Nummer", "Ersatzname", "Gefundene Schreibweisen"], len(persons))
         for r, p in enumerate(persons):
-            for c, text in enumerate((p.display, f"Person_{p.id:03d}", f"{p.fake_first} {p.fake_last}",
+            for c, text in enumerate((p.display, ", ".join(map(german_date, p.births)), f"Person_{p.id:03d}", f"{p.fake_first} {p.fake_last}",
                                       " | ".join(p.aliases))):
                 table.setItem(r, c, QTableWidgetItem(text))
         box = QVBoxLayout(dialog)
@@ -432,8 +436,10 @@ class MainWindow(QMainWindow):
             self.show_result(self.load_errors)
         elif self.mode_undo.isChecked():
             self._export_restore()
-        else:
+        elif any(f.tables for f in self.files):
             self.show_columns()
+        else:
+            self.search_names()
 
     def _build_columns(self) -> None:
         box, _, _ = self._page("Spalten prüfen", "In welchen Spalten stehen Namen? Erkannte Spalten sind "
@@ -444,12 +450,12 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderLabels(["Datei / Blatt / Spalte", "Beispiele", "Enthält"])
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         box.addWidget(self.tree, 1)
-        box.addLayout(row(button("Zurück", lambda: self.stack.setCurrentIndex(1)), None,
-                          button("Weiter", self.columns_done, True)))
+        box.addLayout(row(button("Zurück", lambda: self._go("files")), None,
+                          button("Weiter", self.search_names, True)))
 
     def show_columns(self) -> None:
         self.tree.clear()
-        for file in self.files:
+        for file in (f for f in self.files if f.tables):
             top = QTreeWidgetItem([str(file.relative)])
             self.tree.addTopLevelItem(top)
             for table in file.tables:
@@ -478,7 +484,7 @@ class MainWindow(QMainWindow):
         self.tree.setColumnWidth(0, 330)
         self.tree.setColumnWidth(1, 400)
         self._update_column_warning()
-        self.stack.setCurrentIndex(2)
+        self._go("columns")
 
     def _set_kind(self, col, kind: str) -> None:
         col.kind = kind
@@ -492,56 +498,131 @@ class MainWindow(QMainWindow):
         self.column_warning.setText("Hier ist noch keine Namensspalte ausgewählt: "
                                     + ", ".join(missing[:6]) + (" …" if len(missing) > 6 else ""))
 
-    def columns_done(self) -> None:
+    # ---- 4 Vorschläge aus Dokumenten -------------------------------------
+    def search_names(self) -> None:
         project = self.store.project
+        self._run("Namen werden gesucht …", lambda _: engine.Scan(self.files, project), self._searched)
 
-        def job(_):
-            hits, mentions, genders = engine.find_names(self.files, project)
-            return hits, Resolver(project, mentions, genders)
+    def _searched(self, scan: engine.Scan) -> None:
+        self.scan = scan
+        if scan.documents:
+            self.show_suggestions()
+        else:
+            self.compare_names()
 
-        self._run("Namen werden verglichen …", job, self._names_found)
+    def _build_suggestions(self) -> None:
+        box, _, self.suggest_info = self._page("Vorschläge aus den Dokumenten", "")
+        self.suggest = make_table(["Ersetzen", "Vielleicht ein Name", "Anzahl", "Textstelle"], 0)
+        self.suggest.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.suggest.setWordWrap(True)
+        box.addWidget(self.suggest, 1)
+        box.addLayout(row(button("Alle ankreuzen", lambda: self._check_all(True)),
+                          button("Alle abwählen", lambda: self._check_all(False)), None))
+        box.addWidget(label("Sicher gefunden", "info"))
+        self.sure_list = label("")
+        area = QScrollArea()
+        area.setWidget(self.sure_list)
+        area.setWidgetResizable(True)
+        area.setMaximumHeight(90)
+        self.sure_list.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.sure_list.setMargin(8)
+        box.addWidget(area)
+        self.extra_name = QLineEdit(placeholderText="Fehlt ein Name? Hier eintragen, z. B. Erika Beispiel")
+        self.extra_name.returnPressed.connect(self.add_extra)
+        box.addLayout(row(self.extra_name, button("Hinzufügen", self.add_extra)))
+        box.addLayout(row(button("Zurück", self._back_from_suggestions), None,
+                          button("Weiter", self.suggestions_done, True)))
 
-    # ---- 4 Rückfragen und Prüfen -----------------------------------------
-    def _names_found(self, result) -> None:
-        self.hits, self.resolver = result
-        engine.remember_columns(self.resolver.project, self.files)
-        while question := self.resolver.next_question():
+    def _back_from_suggestions(self) -> None:
+        self._go("columns" if any(f.tables for f in self.files) else "files")
+
+    def show_suggestions(self) -> None:
+        items = self.scan.suggestions
+        self.suggest.setRowCount(len(items))
+        for r, item in enumerate(items):
+            self.suggest.setItem(r, 0, check_item(item.accepted, r))
+            for c, text in enumerate((item.raw, str(item.count), "\n".join(item.contexts)), 1):
+                self.suggest.setItem(r, c, QTableWidgetItem(text))
+        self.suggest.resizeRowsToContents()
+        sure = dict.fromkeys(h.raw for _, h in self.scan.hits if h.sure)
+        self.sure_list.setText(", ".join(sure) or "–")
+        self.suggest_info.setText(
+            "Bei diesen Wörtern ist sich die App nicht sicher. Häkchen entfernen, wenn es kein Name ist."
+            if items else "Es gibt keine unsicheren Funde. Bitte prüfen, ob unten ein Name fehlt.")
+        self._go("suggestions")
+
+    def _check_all(self, on: bool) -> None:
+        for r in range(self.suggest.rowCount()):
+            self.suggest.item(r, 0).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+    def _read_suggestions(self) -> None:
+        for r, item in enumerate(self.scan.suggestions):
+            item.accepted = self.suggest.item(r, 0).checkState() == Qt.CheckState.Checked
+
+    def add_extra(self) -> None:
+        name = self.extra_name.text().strip()
+        if len(name) < 2:
+            return
+        self._read_suggestions()
+
+        def done(count: int) -> None:
+            self.show_suggestions()
+            if count:
+                self.extra_name.clear()
+            else:
+                QMessageBox.information(self, "Nicht gefunden",
+                                        f"„{name}“ kommt in den Dokumenten nicht vor. Bitte die "
+                                        "Schreibweise prüfen.")
+
+        self._run("Name wird gesucht …", lambda _: self.scan.add_name(name), done)
+
+    def suggestions_done(self) -> None:
+        self._read_suggestions()
+        self.compare_names()
+
+    # ---- Rückfragen und Prüfen -------------------------------------------
+    def compare_names(self) -> None:
+        self._run("Namen werden verglichen …", lambda _: self.scan.resolver(), self._compared)
+
+    def _compared(self, resolver: Resolver) -> None:
+        self.resolver = resolver
+        while question := resolver.next_question():
             dialog = QuestionDialog(self, question)
             if not dialog.exec():
-                return                      # zurück zu den Spalten, nichts gespeichert
-            self.resolver.answer(dialog.person_id())
+                return                      # zurück zur vorigen Seite, nichts gespeichert
+            resolver.answer(dialog.person_id())
         self.show_review()
 
     def _build_review(self) -> None:
         box, _, self.review_info = self._page("Namen prüfen", "")
         self.review = make_table(["Ersetzen", "Gefunden", "Person", "Pseudonym"], 0)
         box.addWidget(self.review, 1)
-        box.addLayout(row(button("Zurück", lambda: self.stack.setCurrentIndex(2)), None,
+        box.addLayout(row(button("Zurück", self._back_from_review), None,
                           button("Kopien speichern …", self.export, True)))
 
+    def _back_from_review(self) -> None:
+        self._go("suggestions") if self.scan.documents else self._go("columns")
+
     def show_review(self) -> None:
-        resolver = self.resolver
-        resolver.project.style = self.style_box.currentData()
-        spellings: dict[int, list[str]] = {}
-        for hit in self.hits:
-            for seg in hit.segments:
-                pid = resolver.assignment.get(parse_name(seg.raw).key) if seg.raw else None
-                if pid is not None and seg.raw not in spellings.setdefault(pid, []):
-                    spellings[pid].append(seg.raw)
+        project = self.resolver.project
+        project.style = self.style_box.currentData()
+        spellings: dict[int, dict[str, None]] = {}
+        refs = [s.ref for hit in self.scan.cells for s in hit.segments] + [h.ref for _, h in self.scan.hits]
+        for ref in refs:
+            if ref is not None and ref.pid is not None:
+                spellings.setdefault(ref.pid, {})[ref.raw] = None
         self.review.setRowCount(len(spellings))
         for r, (pid, raws) in enumerate(sorted(spellings.items())):
-            check = QTableWidgetItem()
-            check.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-            check.setCheckState(Qt.CheckState.Checked)
-            check.setData(Qt.ItemDataRole.UserRole, pid)
-            self.review.setItem(r, 0, check)
-            person = resolver.project.persons[pid]
-            for c, text in enumerate((" | ".join(raws), person.display,
-                                      resolver.project.pseudonym(pid)), 1):
+            # Schon bekannte Personen sind in früheren Dateien ersetzt worden: nicht mehr abwählbar
+            self.review.setItem(r, 0, check_item(True, pid, enabled=pid not in self.store.project.persons))
+            person = project.persons[pid]
+            shown = person.display + (f" (geb. {german_date(person.births[0])})" if len(
+                project.key_index().get(person.name.key, ())) > 1 and person.births else "")
+            for c, text in enumerate((" | ".join(raws), shown, project.pseudonym(pid)), 1):
                 self.review.setItem(r, c, QTableWidgetItem(text))
         self.review_info.setText(f"{len(spellings)} Personen gefunden. Falls etwas kein Name ist "
                                  "(z. B. „Zwischensumme“), das Häkchen entfernen.")
-        self.stack.setCurrentIndex(3)
+        self._go("review")
 
     # ---- 5 Speichern -----------------------------------------------------
     def _choose_folder(self) -> Path | None:
@@ -565,7 +646,7 @@ class MainWindow(QMainWindow):
         resolver = self.resolver
         off = {self.review.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in range(self.review.rowCount())
                if self.review.item(r, 0).checkState() != Qt.CheckState.Checked}
-        resolver.exclude(off, self.store.project)
+        resolver.exclude(off)
         resolver.project.last_output = str(folder)
         # Erst die Zuordnung sichern, dann Dateien schreiben: sonst wäre sie evtl. verloren.
         previous, self.store.project = self.store.project, resolver.project
@@ -576,8 +657,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Fehler", f"Das Projekt konnte nicht gespeichert werden: {e.strerror}")
             return
         self._run("Kopien werden geschrieben …",
-                  lambda progress: engine.pseudonymize(self.files, self.hits, resolver.project,
-                                                       resolver.assignment, folder, progress),
+                  lambda progress: engine.pseudonymize(self.scan, resolver.project, folder, progress),
                   lambda results: self.show_result(self.load_errors + results, folder), len(self.files))
 
     def _export_restore(self) -> None:
@@ -628,7 +708,16 @@ class MainWindow(QMainWindow):
                                  "Namen – Geburtsdatum, Geschlecht, Adressen usw. bleiben stehen."
                                  if self.mode_do.isChecked() else
                                  "Diese Dateien enthalten wieder echte Namen.")
-        self.stack.setCurrentIndex(4)
+        self._go("result")
+
+
+def check_item(checked: bool, data, enabled: bool = True) -> QTableWidgetItem:
+    item = QTableWidgetItem()
+    item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled if enabled
+                  else Qt.ItemFlag.NoItemFlags)
+    item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+    item.setData(Qt.ItemDataRole.UserRole, data)
+    return item
 
 
 def make_table(headers: list[str], rows: int) -> QTableWidget:
@@ -664,7 +753,11 @@ def main() -> int:
     app = make_app()
     window = MainWindow()
     window.show()
-    if "--selbsttest" in sys.argv:          # vom Build genutzt: startet die fertige App wirklich?
-        from PySide6.QtCore import QTimer
-        QTimer.singleShot(1500, app.quit)
+    if "--selbsttest" in sys.argv:          # vom Build genutzt: funktioniert die fertige App wirklich?
+        from .detect import detect
+        from .docx import Block
+        from .names import PhraseIndex
+        app.processEvents()
+        hits = detect([Block("", 0, "Gestern rief Sabine Köhler aus Bonn an.")], PhraseIndex())
+        return 0 if [h.raw for h in hits] == ["Sabine Köhler"] else 3
     return app.exec()

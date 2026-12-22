@@ -1,0 +1,225 @@
+"""Findet Personennamen im Fließtext – offline, mit Sprachmodell und Regeln."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+from .docx import Block
+from .lexicon import AFTER_TITLE_NOT_NAME, ROLE_WORDS, SURNAMES, first_name_gender
+from .names import (PhraseIndex, WORD, _PARTICLES, fold, is_placeholder, parse_name, split_people,
+                    strip_titles)
+from .project import FULL
+from .tables import classify_header
+
+_CAP = r"[A-ZÄÖÜÀ-ÖØ-ÞĀ-Ž][^\W\d_]*(?:['’][^\W\d_]+)*(?:-[^\W\d_]+)*\.?"
+_PART = r"(?:von|van|de|der|den|del|della|da|di|du|zu|zur|zum|vom|al|el|bin|ibn|ten|ter|dos)"
+_TITLE = r"(?:Herrn?|Frau|Hr\.|Fr\.|Dr\.|Prof\.|Professorin|Professor|Familie|Fam\.|Dipl\.-\w+\.)"
+_TITLED = re.compile(rf"\b{_TITLE}(?:\s*(?:Dr\.|Prof\.|med\.|jur\.|rer\.|nat\.|phil\.|h\.\s?c\.|Dipl\.-\w+\.))*"
+                     rf"[ \u00a0]+(?P<name>(?:{_PART}[ \u00a0]+)*{_CAP}(?:[ \u00a0]+(?:{_PART}[ \u00a0-]+)*{_CAP}){{0,3}})")
+_PAIR = re.compile(rf"(?<![\w-])(?P<name>{_CAP}(?:[ \u00a0]+{_PART})*[ \u00a0-]+{_CAP})(?![\w-])")
+_LABEL = re.compile(r"^\s*(?P<label>[^:\n\t]{3,40}):[ \t\u00a0]*(?P<value>[^\n\t;]+)")
+_GENDER_BEFORE = re.compile(r"\b(Herrn?|Hr\.|Frau|Fr\.)\s+(?:(?:Prof|Dr|Dipl|med|jur|rer|nat|phil)\S*\s+)*$")
+_ORG = re.compile(r"\s*(?:GmbH|AG|KG|OHG|GbR|UG|mbH|SE|e\.\s?V\.|&|Stiftung|Institut|Straße|Str\.|Platz)")
+
+CONTEXT = 38
+
+
+@dataclass
+class Hit:
+    block: Block
+    start: int
+    end: int
+    raw: str
+    sure: bool
+    kind: str = FULL
+    gender: str = ""
+    ref: object = None              # NameRef, setzt engine
+
+    @property
+    def key(self) -> str:
+        return parse_name(self.raw).key
+
+
+@dataclass
+class Suggestion:
+    """Unsicherer Fund, über den der Mensch entscheidet (gilt für alle gleichen Stellen)."""
+    raw: str
+    count: int = 0
+    contexts: list[str] = field(default_factory=list)
+    accepted: bool = True
+
+
+@lru_cache(maxsize=1)
+def model():
+    import de_core_news_lg
+    return de_core_news_lg.load(disable=["parser", "lemmatizer", "attribute_ruler"])
+
+
+class _Finder:
+    """Sammelt überlappende Funde eines Absatzes; der verlässlichste gewinnt."""
+
+    def __init__(self, block: Block):
+        self.block, self.found = block, []
+
+    def add(self, start: int, end: int, sure: bool, prio: int, kind: str = FULL,
+            raw: str | None = None) -> None:
+        text = self.block.text
+        while start < end and not text[start].isalnum():
+            start += 1
+        while end > start and not (text[end - 1].isalnum() or text[end - 1] == "."):
+            end -= 1
+        piece = text[start:end]
+        # Titel und Rollenwörter gehören nicht zum Namen
+        rest, _ = strip_titles(piece)
+        start += len(piece) - len(rest)
+        while (m := re.match(r"([^\W\d_]+)\s+(?=\S)", text[start:end])) and m.group(1).lower() in ROLE_WORDS:
+            start += m.end()
+        piece = text[start:end]
+        if piece.endswith(".") and not re.search(r"\b\w\.$", piece):
+            end, piece = end - 1, piece[:-1]
+        if len(piece) < 2 or is_placeholder(piece) or any(c.isdigit() for c in piece) \
+                or piece.lower() in ROLE_WORDS:
+            return
+        before = _GENDER_BEFORE.search(text[:start])
+        gender = "" if not before else "m" if before.group(1).startswith("H") else "f"
+        self.found.append((prio, start - end, Hit(self.block, start, end, raw or piece, sure, kind, gender)))
+
+    def result(self) -> list[Hit]:
+        chosen: list[Hit] = []
+        for _, _, hit in sorted(self.found, key=lambda f: f[:2]):
+            clash = next((h for h in chosen if h.start < hit.end and hit.start < h.end), None)
+            if clash is None:
+                chosen.append(hit)
+            elif clash.start == hit.start and hit.end <= clash.end:
+                clash.sure = clash.sure or hit.sure     # "Dr. Mohammed" + "Mohammed al-Farsi"
+                clash.gender = clash.gender or hit.gender
+        return sorted(chosen, key=lambda h: h.start)
+
+
+def _good_name(text: str) -> bool:
+    """Mehrteilig und mit einem bekannten Vornamen beginnend."""
+    name = parse_name(text)
+    return bool(name.completeness == 2 and name.last
+                and first_name_gender(name.first.split()[0]) is not None)
+
+
+def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ()) -> list[Hit]:
+    """Alle Namen eines Dokuments.
+
+    `known` enthält bekannte Namen mit ihrer Hauptschreibweise als Wert, `extra` vom
+    Nutzer ergänzte Namen.
+    """
+    extra_index = PhraseIndex()
+    extra_words = set()
+    for raw in extra:
+        name = parse_name(raw)
+        extra_index.add_name(name, raw)
+        if len(name.tokens) == 1:
+            extra_words.add(name.tokens[0])
+
+    finders, docs = [], list(model().pipe(b.text for b in blocks))
+    for block, doc in zip(blocks, docs):
+        text, f = block.text, _Finder(block)
+        finders.append(f)
+        if block.kind:                                      # Namensspalte in einer Word-Tabelle
+            pos = 0
+            for name, piece in split_people(text):
+                if name:
+                    f.add(pos, pos + len(piece), True, 0, block.kind, block.raw or name)
+                pos += len(piece)
+            continue
+        for index in (extra_index, known):
+            for start, end, values, suffix in index.find(text):
+                # "mueller.max@…" zählt als Angabe "Max Müller"
+                f.add(start, end - len(suffix), True, 1, raw=values[0] if len(values) == 1 else None)
+        for m in WORD.finditer(text):
+            if fold(m.group()) in extra_words and m.group()[0].isupper():
+                f.add(*m.span(), True, 1)
+        for m in _TITLED.finditer(text):
+            if m.group("name").split()[0].lower() not in AFTER_TITLE_NOT_NAME:
+                start, end = m.span("name")
+                # "Frau Schmidt Bescheid geben": nur Wörter, die Eigennamen sein können
+                for token in reversed(doc[:]):
+                    if start < token.idx < end and token.idx + len(token) == end \
+                            and token.pos_ == "NOUN" and token.ent_type_ != "PER":
+                        end = token.idx
+                f.add(start, end, True, 2)
+        for ent in doc.ents:
+            if ent.label_ != "PER":
+                continue
+            offset = ent.start_char
+            for line in ent.text.split("\n"):
+                company = _ORG.match(text, offset + len(line))
+                f.add(offset, offset + len(line), _good_name(line) and not company, 2)
+                offset += len(line) + 1
+        if m := _LABEL.match(text):
+            if classify_header(m.group("label")) in ("full", "first", "last"):
+                value = m.group("value")
+                name = re.match(rf"(?:{_CAP}(?:\s+{_PART})*\s*,\s*{_CAP}(?=\s*$))|(?:{_CAP}(?:\s+{_PART})*(?:\s+{_CAP}){{0,3}})",
+                                value)
+                if name:
+                    start = m.start("value")
+                    f.add(start, start + name.end(), _good_name(name.group()), 4)
+        for m in _PAIR.finditer(text):                      # vom Modell übersehen?
+            words = m.group("name").split()
+            if first_name_gender(words[0]) is not None and not _ORG.match(text, m.end()):
+                last = doc.char_span(*m.span(), alignment_mode="expand")
+                if last is not None and last[-1].pos_ == "PROPN":
+                    f.add(*m.span(), False, 5)
+
+    # Zweiter Durchgang: einzelne Namensteile, die im selben Dokument schon voll vorkommen
+    full = [parse_name(h.raw) for f in finders for h in f.result() if h.sure]
+    parts = {t for n in full if n.completeness for t in n.tokens if len(t) > 2 and t not in _PARTICLES}
+    for f, doc in zip(finders, docs):
+        if f.block.kind:
+            continue
+        text = f.block.text
+        for m in WORD.finditer(text):
+            word = fold(m.group())
+            joined = text[m.start() - 1:m.start()] in ("-", "@", ".", "_") and m.start() \
+                or text[m.end():m.end() + 1] in ("-", "@", "_")
+            if not m.group()[0].isupper() or joined:
+                continue
+            end = m.end()
+            if word not in parts and word.endswith("s") and word[:-1] in parts:
+                word, end = word[:-1], end - 1              # "Müllers Antrag"
+            token = doc.char_span(m.start(), m.end(), alignment_mode="expand")
+            proper = token is not None and token[0].pos_ == "PROPN"
+            if word in parts:
+                f.add(m.start(), end, proper, 6)
+            elif proper and m.group().lower() in SURNAMES and token[0].ent_type_ != "LOC":
+                f.add(m.start(), end, False, 7)
+
+    hits = [h for f in finders for h in f.result()]
+    # Genitiv und Sicherheit im Zusammenhang des ganzen Dokuments bestimmen
+    for hit in hits:
+        name = parse_name(hit.raw)
+        if len(name.tokens) == 1:
+            token = name.tokens[0]
+            if token.endswith("s") and token not in parts and token[:-1] in parts:
+                hit.raw, hit.end, token = hit.raw[:-1], hit.end - 1, token[:-1]
+            hit.sure = hit.sure or bool(hit.gender) or token in parts and hit.kind == FULL and hit.sure
+    sure_keys = {h.key for h in hits if h.sure}
+    for hit in hits:
+        hit.sure = hit.sure or hit.key in sure_keys
+    return hits
+
+
+def context(hit: Hit) -> str:
+    text = hit.block.text
+    left, right = text[max(0, hit.start - CONTEXT):hit.start], text[hit.end:hit.end + CONTEXT]
+    return re.sub(r"\s+", " ", ("…" if hit.start > CONTEXT else "") + left + "»" + text[hit.start:hit.end]
+                  + "«" + right + ("…" if hit.end + CONTEXT < len(text) else "")).strip()
+
+
+def suggestions(hits: list[Hit], ignored: set[str]) -> list[Suggestion]:
+    found: dict[str, Suggestion] = {}
+    for hit in hits:
+        if hit.sure or hit.key in ignored:
+            continue
+        item = found.setdefault(hit.key, Suggestion(hit.raw))
+        item.count += 1
+        if len(item.contexts) < 3:
+            item.contexts.append(context(hit))
+    return sorted(found.values(), key=lambda s: -s.count)

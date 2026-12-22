@@ -58,6 +58,9 @@ class ParsedName:
 
     @cached_property
     def key(self) -> str:
+        """Vergleichsschlüssel. "Herr Müller" und "Frau Müller" sind verschiedene Angaben."""
+        if len(self.tokens) == 1 and self.gender:
+            return f"{self.tokens[0]} ({self.gender})"
         return " ".join(self.tokens)
 
     @cached_property
@@ -72,7 +75,7 @@ class ParsedName:
         return 1 if any(len(t) == 1 for t in self.first_tokens) else 2
 
 
-def _strip_titles(text: str) -> tuple[str, str]:
+def strip_titles(text: str) -> tuple[str, str]:
     """Entfernt führende Titel/Anreden. Liefert (Rest, Geschlecht)."""
     gender, seen = "", False
     while True:
@@ -100,10 +103,10 @@ def parse_name(raw: str) -> ParsedName:
     text = re.sub(r"\(.*?\)|\bgeb(?:orene?r?|\.)\s.*$", " ", text).strip(" ,") or text
     if "," in text:
         last, first = text.split(",", 1)
-        last, g1 = _strip_titles(last.strip())
-        first, g2 = _strip_titles(first.strip())
+        last, g1 = strip_titles(last.strip())
+        first, g2 = strip_titles(first.strip())
         return ParsedName(first.strip(" ,"), last.strip(), g1 or g2)
-    text, gender = _strip_titles(text)
+    text, gender = strip_titles(text)
     parts = text.split()
     if len(parts) < 2:
         return ParsedName("", text.strip(), gender)
@@ -124,26 +127,26 @@ def is_placeholder(text: str) -> bool:
 _SPLIT = re.compile(r"(\s*[;/\n&+]\s*|\s+(?:und|u\.|and)\s+)")
 
 
-def split_people(text: str) -> list[tuple[bool, str]]:
+def split_people(text: str) -> list[tuple[str | None, str]]:
     """Teilt "Anna Schmidt und Peter Wagner" in Namen und Trennzeichen.
 
-    Liefert Paare (ist_name, text). "Max und Anna Müller" ergibt zweimal Müller.
+    Liefert Paare (Name oder None, Originaltext). Bei "Max und Anna Müller" gehört
+    zum Text "Max" der Name "Max Müller".
     """
     if _COMPANY.search(text):
-        return [(True, text)]
+        return [(text.strip(), text)]
     pieces = _SPLIT.split(text)
-    names = pieces[::2]
-    if len(names) > 1 and all(n.strip() for n in names):
+    names = [p.strip() for p in pieces[::2]]
+    if len(names) > 1 and all(names):
         following = parse_name(names[-1])
         if following.first and "," not in names[-1]:
             names = [f"{n} {following.last}" if len(words(parse_name(n).display)) == 1 else n
                      for n in names]
-    out: list[tuple[bool, str]] = []
-    for i, name in enumerate(names):
-        if name:
-            out.append((not is_placeholder(name), name))
-        if 2 * i + 1 < len(pieces):
-            out.append((False, pieces[2 * i + 1]))
+    out: list[tuple[str | None, str]] = []
+    for i, piece in enumerate(pieces):
+        if piece:
+            name = names[i // 2] if i % 2 == 0 else None
+            out.append((name if name and not is_placeholder(name) else None, piece))
     return out
 
 
@@ -172,8 +175,9 @@ def similarity_reason(a: ParsedName, b: ParsedName) -> str | None:
         sa, sb = set(a.last_tokens) - _PARTICLES, set(b.last_tokens) - _PARTICLES
         if sa and sb and (sa < sb or sb < sa):
             return "Der Nachname ist nur teilweise gleich (Doppelname?)"
-    longest = max(len(a.key), len(b.key))
-    distance = Levenshtein.distance(a.key, b.key, score_cutoff=2)
+    ka, kb = " ".join(ta), " ".join(tb)
+    longest = max(len(ka), len(kb))
+    distance = Levenshtein.distance(ka, kb, score_cutoff=2)
     if distance == 1 and longest >= 6:
         return "Die Schreibweise unterscheidet sich minimal (Tippfehler?)"
     if distance == 2 and longest >= 14 and (
@@ -191,23 +195,30 @@ class PhraseIndex:
     _GAP = re.compile(r"[\s,.\-_\u2010-\u2015]{1,3}")
 
     def __init__(self) -> None:
-        self._entries: dict[str, object] = {}
+        self._entries: dict[str, tuple] = {}        # "max mueller"
+        self._swapped: dict[str, tuple] = {}        # "mueller max", nachrangig
         self._max = 0
 
-    def add(self, tokens: tuple[str, ...], value: object) -> None:
+    def _add(self, table: dict[str, tuple], tokens: tuple[str, ...], value) -> None:
         if len(tokens) < 2 or sum(map(len, tokens)) < 4:
             return
-        key = " ".join(tokens)
-        if self._entries.setdefault(key, value) != value:
-            self._entries[key] = None       # mehrdeutig: nicht automatisch ersetzen
+        known = table.setdefault(" ".join(tokens), (value,))
+        if value not in known:                      # Namensvetter: beide merken
+            table[" ".join(tokens)] = (*known, value)
         self._max = max(self._max, len(tokens))
 
-    def add_name(self, name: ParsedName, value: object) -> None:
-        self.add(name.first_tokens + name.last_tokens, value)
-        self.add(name.last_tokens + name.first_tokens, value)
+    def add_name(self, name: ParsedName, value) -> None:
+        self._add(self._entries, name.first_tokens + name.last_tokens, value)
+        self._add(self._swapped, name.last_tokens + name.first_tokens, value)
+
+    def _lookup(self, phrase: str) -> tuple | None:
+        return self._entries.get(phrase) or self._swapped.get(phrase)
 
     def find(self, text: str):
-        """Liefert (start, ende, wert, endung) ohne Überlappungen."""
+        """Liefert (start, ende, werte, endung) ohne Überlappungen.
+
+        `werte` hat mehr als einen Eintrag, wenn mehrere Personen so heißen.
+        """
         if self._max == 0 or len(text) < 4:
             return
         spans = [(m.start(), m.end(), fold(m.group())) for m in WORD.finditer(text)]
@@ -219,12 +230,14 @@ class PhraseIndex:
                 if not self._GAP.fullmatch(text[spans[j - 1][1]:spans[j][0]]):
                     break
                 run.append(spans[j][2])
+                if self._double_name(text, spans[j - 1][1], spans[j][0], spans[j][1]):
+                    continue
                 phrase = " ".join(run)
-                value = self._entries.get(phrase)
+                value = self._lookup(phrase)
                 if value is not None:
                     hit = (j, spans[j][1], value, "")
                 elif phrase.endswith("s") and text[spans[j][1] - 1] == "s":
-                    value = self._entries.get(phrase[:-1])      # Genitiv: "Max Müllers"
+                    value = self._lookup(phrase[:-1])      # Genitiv: "Max Müllers"
                     if value is not None:
                         hit = (j, spans[j][1], value, "s")
             if hit:
@@ -233,12 +246,29 @@ class PhraseIndex:
             else:
                 i += 1
 
-    def replace(self, text: str, render) -> str:
-        out, pos = [], 0
-        for start, end, value, suffix in self.find(text):
-            new = render(value)
+    @staticmethod
+    def _double_name(text: str, gap_start: int, gap_end: int, end: int) -> bool:
+        """"Anna Müller" darf nicht in "Anna Müller-Schmidt" gefunden werden."""
+        return "-" not in text[gap_start:gap_end] and "_" not in text[gap_start:gap_end] \
+            and text[end:end + 1] == "-" and text[end + 1:end + 2].isupper()
+
+    def spans(self, text: str, render) -> list[tuple[int, int, str]]:
+        """Ersetzungen als (start, ende, neuer Text)."""
+        out = []
+        for start, end, values, suffix in self.find(text):
+            new = render(values)
             if not re.search(r"\s", text[start:end]):   # Dateiname, E-Mail o. Ä.
                 new = new.replace(" ", "_")
-            out += [text[pos:start], new, suffix]
-            pos = end
-        return "".join(out) + text[pos:] if out else text
+            out.append((start, end, new + suffix))
+        return out
+
+    def replace(self, text: str, render) -> str:
+        return apply_spans(text, self.spans(text, render))
+
+
+def apply_spans(text: str, spans: list[tuple[int, int, str]]) -> str:
+    out, pos = [], 0
+    for start, end, new in sorted(spans):
+        out += [text[pos:start], new]
+        pos = end
+    return "".join(out) + text[pos:]

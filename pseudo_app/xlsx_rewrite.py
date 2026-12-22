@@ -15,12 +15,11 @@ from typing import Callable
 
 from lxml import etree
 
-_PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True)
+from .ooxml import is_text_part, local, parse, rewrite_package, scrub_attributes
+
 _REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 _REL_ID_STRICT = "{http://purl.oclc.org/ooxml/officeDocument/relationships}id"
-_SKIP = ("[Content_Types].xml", "xl/styles.xml", "xl/theme/")
 _VALUE_PARTS = ("xl/pivotCache/", "xl/charts/", "xl/tables/")
-_BLANK_META = {"creator", "lastModifiedBy", "Manager", "Company", "HyperlinkBase"}
 
 # Steuerzeichen in Kopf-/Fußzeilen, z. B. &L, &"Arial,Fett", &12
 _HF_CODE = re.compile(r'(&(?:"[^"]*"|\d+|K[0-9A-Fa-f]{6}|.))')
@@ -29,24 +28,12 @@ _HF_TAGS = {f"{a}{b}" for a in ("odd", "even", "first") for b in ("Header", "Foo
 CellEdits = dict[str, dict[str, str]]       # Blattname -> {"A5": neuer Text}
 
 
-def local(el) -> str:
-    return el.tag.rsplit("}", 1)[-1] if isinstance(el.tag, str) else ""
-
-
-def _parse(data: bytes):
-    return etree.fromstring(data, _PARSER)
-
-
-def _dump(root) -> bytes:
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
-
-
 def sheet_parts(zf: zipfile.ZipFile) -> dict[str, str]:
     """Blattname -> Pfad des XML-Teils."""
-    rels = _parse(zf.read("xl/_rels/workbook.xml.rels"))
+    rels = parse(zf.read("xl/_rels/workbook.xml.rels"))
     targets = {r.get("Id"): r.get("Target") for r in rels}
     out = {}
-    for el in _parse(zf.read("xl/workbook.xml")).iter():
+    for el in parse(zf.read("xl/workbook.xml")).iter():
         if local(el) == "sheet":
             target = targets.get(el.get(_REL_ID) or el.get(_REL_ID_STRICT))
             if target:
@@ -142,17 +129,13 @@ def _generic(root, part: str, text_fn, value_map: dict[str, str]) -> None:
         if el.text and el.text.strip():
             el.text = exact.get(el.text) or text_fn(el.text)
         use = exact or (value_map if tag == "filter" else {})
-        for name, val in el.attrib.items():
-            if len(val) > 1:
-                changed = use.get(val) or text_fn(val)
-                if changed != val:
-                    el.set(name, changed)
+        scrub_attributes(el, text_fn, use)
 
 
 def _clean_workbook(root) -> None:
     for el in list(root.iter()):
         tag = local(el)
-        if tag == "absPath":                # enthält oft C:\Users\<Name>\…
+        if tag == "absPath":                # Speicherort auf dem Computer
             el.set("url", "")
         elif tag == "fileSharing":
             el.attrib.pop("userName", None)
@@ -166,65 +149,39 @@ def _clean_workbook(root) -> None:
 def rewrite(src: bytes, edits: CellEdits, text_fn: Callable[[str], str],
             value_map: dict[str, str] | None = None) -> tuple[bytes, list[str]]:
     """Liefert (neue Datei, Hinweise auf nicht prüfbare Inhalte)."""
-    value_map, notes = value_map or {}, []
-    out = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(src)) as zin, \
-            zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
-        sheets = {part: name for name, part in sheet_parts(zin).items()}
+    value_map = value_map or {}
+    with zipfile.ZipFile(io.BytesIO(src)) as zf:
+        sheets = {part: name for name, part in sheet_parts(zf).items()}
+        # Erst alle Blätter, denn sie bestimmen, welche gemeinsamen Texte noch gebraucht werden.
         roots, used = {}, set()
         for part, name in sheets.items():
-            roots[part] = _parse(zin.read(part))
+            roots[part] = parse(zf.read(part))
             used |= _edit_sheet(roots[part], edits.get(name, {}), text_fn)
-        for info in zin.infolist():
-            part = info.filename
-            data = zin.read(part)
-            if part.startswith("docProps/thumbnail"):
-                continue                    # Vorschaubild zeigt das erste Blatt
-            if part.startswith("xl/media/") and "Bilder" not in "".join(notes):
-                notes.append("Enthält Bilder – deren Inhalt wurde nicht geprüft.")
-            if part.startswith(("xl/embeddings/", "xl/activeX/")) or part.endswith("vbaProject.bin"):
-                notes.append("Enthält eingebettete Objekte – deren Inhalt wurde nicht geprüft.")
-            is_xml = part.endswith((".xml", ".rels", ".vml"))
-            if not is_xml or part.startswith(_SKIP):
-                zout.writestr(info, data, zipfile.ZIP_DEFLATED)
-                continue
-            try:
-                root = roots[part] if part in roots else _parse(data)
-            except etree.XMLSyntaxError:
-                notes.append(f"Teil „{part}“ konnte nicht geprüft werden.")
-                zout.writestr(info, data, zipfile.ZIP_DEFLATED)
-                continue
-            if part == "xl/sharedStrings.xml":
-                for i, si in enumerate(e for e in root if local(e) == "si"):
-                    if i not in used:       # nicht mehr benutzt: enthält noch echte Namen
-                        _set_plain(si, "")
-                    else:
-                        old = _joined(si)
-                        if (new := text_fn(old)) != old:
-                            _set_plain(si, new)
-            else:
-                _generic(root, part, text_fn, value_map)
-            if part == "xl/workbook.xml":
-                _clean_workbook(root)
-            elif part.startswith("docProps/"):
-                for el in root.iter():
-                    if local(el) in _BLANK_META:
-                        el.text = ""
-            elif part == "_rels/.rels":
-                for rel in list(root):
-                    if "thumbnail" in rel.get("Type", ""):
-                        root.remove(rel)
-            elif part.startswith("xl/persons/"):
-                for el in root.iter():
-                    if local(el) == "person":
-                        el.set("displayName", "Autor")
-                        el.set("userId", "Autor")
-            elif re.match(r"xl/comments", part):
-                for el in root.iter():
-                    if local(el) == "author":
-                        el.text = "Autor"
-            zout.writestr(info, _dump(root), zipfile.ZIP_DEFLATED)
-    return out.getvalue(), list(dict.fromkeys(notes))
+
+    def handle(part: str, root) -> None:
+        if part in roots:
+            root[:] = roots[part][:]
+        if part == "xl/sharedStrings.xml":
+            for i, si in enumerate(e for e in root if local(e) == "si"):
+                if i not in used:           # nicht mehr benutzt: enthält noch echte Namen
+                    _set_plain(si, "")
+                elif (new := text_fn(old := _joined(si))) != old:
+                    _set_plain(si, new)
+            return
+        _generic(root, part, text_fn, value_map)
+        if part == "xl/workbook.xml":
+            _clean_workbook(root)
+        elif part.startswith("xl/persons/"):
+            for el in root.iter():
+                if local(el) == "person":
+                    el.set("displayName", "Autor")
+                    el.set("userId", "Autor")
+        elif part.startswith("xl/comments"):
+            for el in root.iter():
+                if local(el) == "author":
+                    el.text = "Autor"
+
+    return rewrite_package(src, handle)
 
 
 def all_texts(data: bytes):
@@ -233,12 +190,12 @@ def all_texts(data: bytes):
         names = {part: name for name, part in sheet_parts(zf).items()}
         shared = []
         if "xl/sharedStrings.xml" in zf.namelist():
-            shared = [_joined(si) for si in _parse(zf.read("xl/sharedStrings.xml"))]
+            shared = [_joined(si) for si in parse(zf.read("xl/sharedStrings.xml"))]
         for part in zf.namelist():
-            if not part.endswith((".xml", ".rels", ".vml")) or part.startswith(_SKIP):
+            if not is_text_part(part):
                 continue
             try:
-                root = _parse(zf.read(part))
+                root = parse(zf.read(part))
             except etree.XMLSyntaxError:
                 continue
             where = f"Blatt „{names[part]}“" if part in names else _describe(part)

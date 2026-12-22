@@ -5,7 +5,7 @@ import csv
 import io
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import openpyxl
@@ -29,6 +29,7 @@ _ROLE = re.compile(
     r"betreuer|sachbearbeiter|vertreter|angestellte|schueler|mitglied|mieter|inhaber|"
     r"geschaeftsfuehrer|kontaktperson|versicherte|proband|empfaenger|auftraggeber|bearbeiter)"
     r"(?:e|er|in|innen|n|en|r)*")
+_BIRTH = re.compile(r"geb(?:urts)?(?:datum|tag|dat|tage)?|geboren(?:am)?|dob|birthday|dateofbirth")
 _GENDER = {"geschlecht", "gender", "sex", "anrede"}
 _OTHER = re.compile(r"(?:geb|geburt|datum|adresse|strasse|ort|plz|telefon|tel|mail|email|betrag|"
                     r"nr|nummer|id|bemerkung|notiz|status|alter|preis|summe|land|stadt).*")
@@ -41,7 +42,7 @@ def normalize_header(text) -> str:
 
 
 def classify_header(text) -> str | None:
-    """full/first/last, "gender", "maybe" (unsicher), "other" (bekannt, kein Name) oder None."""
+    """full/first/last, "gender", "birth", "maybe" (unsicher), "other" (bekannt, kein Name) oder None."""
     h = normalize_header(text)
     if not h or len(h) > 40:
         return None
@@ -53,6 +54,8 @@ def classify_header(text) -> str | None:
         return LAST
     if h in _GENDER:
         return "gender"
+    if _BIRTH.fullmatch(h):
+        return "birth"
     if _ROLE.fullmatch(h):
         return FULL
     if "name" in h and not _NOT_PERSON.match(h):
@@ -60,6 +63,23 @@ def classify_header(text) -> str | None:
     if _OTHER.fullmatch(h):
         return "other"
     return None
+
+
+def iso_date(value) -> str:
+    if isinstance(value, (date, datetime)):
+        return value.strftime("%Y-%m-%d")
+    if isinstance(value, str):
+        if m := re.match(r"\s*(\d{4})-(\d{2})-(\d{2})", value):
+            return "-".join(m.groups())
+        if m := re.fullmatch(r"\s*(\d{1,2})[./](\d{1,2})[./](\d{2}|\d{4})\s*", value):
+            day, month, year = map(int, m.groups())
+            if year < 100:
+                year += 2000 if year <= date.today().year % 100 else 1900
+            try:
+                return date(year, month, day).isoformat()
+            except ValueError:
+                return ""
+    return ""
 
 
 def looks_like_names(values: list[str]) -> bool:
@@ -95,6 +115,7 @@ class Table:
     header_row: int = -1    # -1 = keine Kopfzeile erkannt
     columns: list[Column] = field(default_factory=list)
     gender_col: int | None = None
+    birth_col: int | None = None
 
     @property
     def data_start(self) -> int:
@@ -104,6 +125,12 @@ class Table:
         cells = self.rows[row]
         value = cells[col] if col < len(cells) else None
         return value if isinstance(value, str) else None
+
+    def birth(self, row: int) -> str:
+        """Geburtsdatum der Zeile als ISO-Datum oder ""."""
+        if self.birth_col is None or self.birth_col >= len(self.rows[row]):
+            return ""
+        return iso_date(self.rows[row][self.birth_col])
 
     def detect(self, rules: dict[str, str]) -> None:
         best = 0
@@ -121,6 +148,8 @@ class Table:
             found = classify_header(title)
             if found == "gender" and self.gender_col is None:
                 self.gender_col = c
+            if found == "birth" and self.birth_col is None:
+                self.birth_col = c
             if not values:
                 continue
             col = Column(c, str(title).strip() or f"Spalte {get_column_letter(c + 1)}",

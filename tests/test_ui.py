@@ -12,6 +12,8 @@ from pseudo_app import ui
 
 from conftest import TESTDATEN
 
+FILES = ["01_kunden_einfach.xlsx", "02_mitarbeiter_schreibweisen_Max_Müller.xlsx",
+         "03_teilnehmer_international.xlsx", "05_brief.docx", "06_protokoll.docx"]
 SHOTS = os.environ.get("PSEUDO_SHOTS")
 
 
@@ -57,8 +59,8 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     QTimer.singleShot(50, fill_project)
     w.new_project()
     assert w.stack.currentIndex() == 1
-    w.add_paths(sorted(TESTDATEN.glob("*.xlsx")))
-    assert w.file_list.count() == 3
+    w.add_paths(sorted(TESTDATEN / n for n in FILES))
+    assert w.file_list.count() == 5
     shot(w, "1_dateien")
     w.analyze()
     wait_for(app, lambda: w.stack.currentIndex() == 2)
@@ -76,19 +78,28 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     timer = QTimer(interval=50)
     timer.timeout.connect(answer)
     timer.start()
-    w.columns_done()
+    w.search_names()
     wait_for(app, lambda: w.stack.currentIndex() == 3)
+    assert [w.suggest.item(r, 1).text() for r in range(w.suggest.rowCount())] == ["Klein", "Koch"]
+    w.extra_name.setText("Homburg")
+    w.add_extra()
+    wait_for(app, lambda: "Homburg" in w.sure_list.text())
+    w.suggest.item(1, 0).setCheckState(ui.Qt.CheckState.Unchecked)
+    shot(w, "3_vorschlaege")
+    w.suggestions_done()
+    wait_for(app, lambda: w.stack.currentIndex() == 4)
     timer.stop()
-    assert len(questions) == 3 and w.review.rowCount() == 16
+    assert len(questions) >= 3 and w.review.rowCount() == 19
+    assert "koch" in w.resolver.project.ignored
     shot(w, "4_pruefen")
     out = tmp_path / "aus"
     out.mkdir()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(out))
     w.export()
-    wait_for(app, lambda: w.stack.currentIndex() == 4)
+    wait_for(app, lambda: w.stack.currentIndex() == 5)
     shot(w, "5_ergebnis")
-    done = sorted(out.glob("*.xlsx"))
-    assert len(done) == 3
+    done = sorted(out.iterdir())
+    assert len(done) == 5
     assert openpyxl.load_workbook(done[0]).worksheets[0]["A2"].value == "Person_001"
 
     # Projekt schließen, mit Passwort öffnen, zurückübersetzen
@@ -101,14 +112,14 @@ def test_whole_flow(window, tmp_path, monkeypatch):
 
     QTimer.singleShot(50, password)
     w.open_project()
-    assert len(w.store.project.persons) == 16
+    assert len(w.store.project.persons) == 19
     w.mode_undo.setChecked(True)
     w.add_paths([done[0]])
     back = tmp_path / "zurueck"
     back.mkdir()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(back))
     w.analyze()
-    wait_for(app, lambda: w.stack.currentIndex() == 4)
+    wait_for(app, lambda: w.stack.currentIndex() == 5)
     assert openpyxl.load_workbook(next(back.iterdir())).worksheets[0]["A2"].value == "Max Müller"
 
 

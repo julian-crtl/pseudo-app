@@ -16,3 +16,6 @@ dist/
 !testdaten/01_kunden_einfach.xlsx
 !testdaten/02_mitarbeiter_schreibweisen_Max_Müller.xlsx
 !testdaten/03_teilnehmer_international.xlsx
+!testdaten/04_namensvettern.xlsx
+!testdaten/05_brief.docx
+!testdaten/06_protokoll.docx

@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from . import fakenames
+from .lexicon import first_name_gender
 from .names import ParsedName, PhraseIndex, fold, parse_name
 
 STYLE_CODE = "code"
@@ -24,6 +25,7 @@ STYLE_FAKE = "fake"
 FULL, FIRST, LAST = "full", "first", "last"
 
 _CODE = re.compile(r"(Person|Vorname|Nachname)_(\d{3,})(?!\d)")
+_FAKE_WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 _CODE_PREFIX = {FULL: "Person", FIRST: "Vorname", LAST: "Nachname"}
 _SCRYPT = {"n": 2 ** 16, "r": 8, "p": 1}
 
@@ -41,6 +43,7 @@ class Person:
     fake_first: str = ""
     fake_last: str = ""
     aliases: list[str] = field(default_factory=list)    # Originalschreibweisen
+    births: list[str] = field(default_factory=list)     # ISO-Datum, unterscheidet Namensvetter
 
     @property
     def name(self) -> ParsedName:
@@ -59,20 +62,23 @@ class Project:
     persons: dict[int, Person] = field(default_factory=dict)
     ignored: list[str] = field(default_factory=list)            # Schlüssel, die keine Namen sind
     column_rules: dict[str, str] = field(default_factory=dict)  # gemerkte Spaltenentscheidungen
+    decisions: dict[str, list[int]] = field(default_factory=dict)   # Schlüssel -> [gewählt, Alternativen]
     last_output: str = ""
 
     # ---- Personen -------------------------------------------------------
-    def key_index(self) -> dict[str, int]:
-        index: dict[str, int] = {}
+    def key_index(self) -> dict[str, set[int]]:
+        index: dict[str, set[int]] = {}
         for person in self.persons.values():
             for key in [person.name.key] + [parse_name(a).key for a in person.aliases]:
-                index.setdefault(key, person.id)
+                index.setdefault(key, set()).add(person.id)
         return index
 
     def add_person(self, name: ParsedName, raw: str, gender: str = "") -> Person:
         person = Person(self.next_id, name.first, name.last, gender or name.gender)
-        person.fake_first, person.fake_last = self._new_fake(person.gender, name)
+        guess = first_name_gender(name.first.split()[0]) or "" if name.first else ""
+        person.fake_first, person.fake_last = self._new_fake(person.gender or guess, name)
         self.next_id += 1
+        self.__dict__.pop("_fake_cache", None)
         self.persons[person.id] = person
         self.add_alias(person, raw)
         return person
@@ -112,6 +118,10 @@ class Project:
         return first, last
 
     # ---- Ersetzen und Zurückübersetzen ----------------------------------
+    def pseudonyms(self, pids: tuple[int, ...]) -> str:
+        """Für Textstellen; bei Namensvettern "Person_001 oder Person_017"."""
+        return " oder ".join(self.pseudonym(p) for p in pids)
+
     def pseudonym(self, pid: int, kind: str = FULL, style: str | None = None) -> str:
         person = self.persons[pid]
         if (style or self.style) == STYLE_CODE:
@@ -137,14 +147,31 @@ class Project:
     def person_by_fake_last(self) -> dict[str, Person]:
         return {" ".join(ParsedName("", p.fake_last).tokens): p for p in self.persons.values()}
 
-    def restore_codes(self, text: str) -> str:
-        def original(match: re.Match) -> str:
-            person = self.persons.get(int(match.group(2)))
-            if person is None:
-                return match.group()
-            return {"Person": person.display, "Vorname": person.first,
-                    "Nachname": person.last}[match.group(1)]
-        return _CODE.sub(original, text) if "_" in text else text
+    def restore_spans(self, text: str) -> list[tuple[int, int, str]]:
+        """Alle Pseudonyme (beide Stile) in einem Text samt echtem Namen."""
+        spans = []
+        if "_" in text:
+            for m in _CODE.finditer(text):
+                if person := self.persons.get(int(m.group(2))):
+                    spans.append((*m.span(), {"Person": person.display, "Vorname": person.first,
+                                              "Nachname": person.last}[m.group(1)]))
+        full, single = self._fake_lookup()
+        spans += full.spans(text, lambda pids: self.persons[pids[0]].display)
+        taken = [(s, e) for s, e, _ in spans]
+        for m in _FAKE_WORD.finditer(text):         # "Frau Winterfeld"
+            word, tail = fold(m.group()), ""
+            if word not in single and word.endswith("s"):
+                word, tail = word[:-1], "s"
+            if word in single and m.group()[0].isupper() \
+                    and not any(s < m.end() and m.start() < e for s, e in taken):
+                spans.append((*m.span(), self.persons[single[word]].last + tail))
+        return spans
+
+    def _fake_lookup(self) -> tuple[PhraseIndex, dict[str, int]]:
+        if "_fake_cache" not in self.__dict__:
+            self.__dict__["_fake_cache"] = (
+                self.fake_index(), {fold(p.fake_last): p.id for p in self.persons.values()})
+        return self.__dict__["_fake_cache"]
 
     @staticmethod
     def is_code(text: str) -> bool:

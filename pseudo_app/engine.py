@@ -1,19 +1,27 @@
 """Ablauf: Dateien einlesen -> Namen sammeln -> zuordnen -> Kopien schreiben."""
 from __future__ import annotations
 
+import copy
 import io
+import itertools
 import os
 import re
-from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from openpyxl.utils import get_column_letter
 
-from . import tables, xlsx_rewrite
-from .names import WORD, fold, is_placeholder, parse_name, split_people
-from .project import FIRST, FULL, LAST, Project
+from . import docx, tables, word_convert, xlsx_rewrite
+from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, parse_name, split_people
+from .project import FIRST, FULL, LAST, STYLE_FAKE, Person, Project
+from .resolver import Mentions, NameRef, Resolver
 from .tables import NONE, TABLE_SUFFIXES, Table, classify_header, normalize_header
+
+if TYPE_CHECKING:                       # das Sprachmodell wird erst bei Bedarf geladen
+    from .detect import Hit, Suggestion
+
+SUFFIXES = TABLE_SUFFIXES | {".docx", ".doc"}
 
 _GENDERS = {"m": "m", "maennlich": "m", "mann": "m", "herr": "m", "male": "m",
             "w": "f", "weiblich": "f", "frau": "f", "f": "f", "female": "f"}
@@ -29,15 +37,16 @@ class SourceFile:
     path: Path
     relative: Path                      # Lage innerhalb des gewählten Ordners
     tables: list[Table] = field(default_factory=list)
-    xlsx: bytes = b""
+    data: bytes = b""                   # Inhalt als .xlsx bzw. .docx
     csv_format: tables.CsvFormat | None = None
+    blocks: list[docx.Block] | None = None      # nur bei Word-Dokumenten
     notes: list[str] = field(default_factory=list)
 
 
 @dataclass
 class Segment:
     text: str
-    raw: str | None = None              # gesetzt = Name
+    ref: NameRef | None = None          # gesetzt = Name
 
 
 @dataclass
@@ -70,7 +79,7 @@ def collect_paths(inputs: list[Path]) -> tuple[list[tuple[Path, Path]], list[Pat
                 continue
             seen.add(path.resolve())
             relative = path.relative_to(item.parent) if item.is_dir() else Path(path.name)
-            if path.suffix.lower() in TABLE_SUFFIXES:
+            if path.suffix.lower() in SUFFIXES:
                 good.append((path, relative))
             else:
                 other.append(path)
@@ -87,20 +96,30 @@ def load(path: Path, relative: Path, project: Project) -> SourceFile:
         if suffix == ".csv":
             table, source.csv_format = tables.read_csv(path)
             source.tables = [table]
+        elif suffix in (".docx", ".doc"):
+            if suffix == ".doc":
+                source.data = word_convert.doc_to_docx(path)
+                source.notes.append("Altes .doc-Format: als .docx gespeichert.")
+            else:
+                source.data = path.read_bytes()
+            source.blocks = docx.read(source.data)
         else:
             if suffix == ".xls":
-                source.xlsx = tables.xls_to_xlsx(path)
+                source.data = tables.xls_to_xlsx(path)
                 source.notes.append("Altes .xls-Format: als .xlsx gespeichert. Formeln wurden "
                                     "durch ihre Ergebnisse ersetzt, die Formatierung vereinfacht.")
             else:
-                source.xlsx = path.read_bytes()
-            source.tables = tables.read_xlsx(io.BytesIO(source.xlsx))
+                source.data = path.read_bytes()
+            source.tables = tables.read_xlsx(io.BytesIO(source.data))
     except PermissionError as e:
-        raise FileProblem("Die Datei ist gesperrt. Ist sie noch in Excel geöffnet?") from e
+        raise FileProblem("Die Datei ist gesperrt. Ist sie noch in Excel oder Word geöffnet?") from e
+    except word_convert.WordMissing as e:
+        raise FileProblem("Für alte .doc-Dateien muss Microsoft Word auf diesem Computer installiert "
+                          "sein. Alternativ die Datei in Word als .docx speichern.") from e
     except Exception as e:
-        if source.xlsx[:4] == b"\xd0\xcf\x11\xe0":
+        if source.data[:4] == b"\xd0\xcf\x11\xe0":
             raise FileProblem("Die Datei ist mit einem Passwort geschützt. Bitte zuerst in "
-                              "Excel den Schutz entfernen.") from e
+                              "Excel oder Word den Schutz entfernen.") from e
         raise FileProblem("Die Datei konnte nicht gelesen werden. Ist sie beschädigt?") from e
     for table in source.tables:
         table.detect(project.column_rules)
@@ -122,57 +141,133 @@ def remember_columns(project: Project, files: list[SourceFile]) -> None:
                     project.column_rules[key] = col.kind
 
 
-def find_names(files: list[SourceFile], project: Project):
-    """Namen aus den gewählten Spalten. Liefert (Treffer, Häufigkeit, Geschlechter)."""
-    hits: list[CellHit] = []
-    mentions: Counter[str] = Counter()
-    genders: dict[str, str] = {}
-    for file in files:
-        for table in file.tables:
-            by_kind = {k: [c.index for c in table.columns if c.kind == k] for k in (FULL, FIRST, LAST)}
-            pair = (by_kind[FIRST][0], by_kind[LAST][0]) if by_kind[FIRST] and by_kind[LAST] else None
-            singles = [c for k in by_kind for c in by_kind[k] if not pair or c not in pair]
-            for r in range(table.data_start, len(table.rows)):
-                gender = ""
-                if table.gender_col is not None:
-                    gender = _GENDERS.get(fold((table.text(r, table.gender_col) or "").strip()), "")
+class Scan:
+    """Alle Namensfunde eines Durchlaufs, aus Tabellen und Dokumenten."""
 
-                def note(raw: str) -> None:
-                    mentions[raw] += 1
-                    if gender:
-                        genders.setdefault(raw, gender)
+    def __init__(self, files: list[SourceFile], project: Project):
+        self.files, self.project = files, project
+        self.mentions = Mentions()
+        self.cells: list[CellHit] = []
+        self.hits: list[tuple[SourceFile, Hit]] = []
+        self.suggestions: list[Suggestion] = []
+        self.extra: list[str] = []
+        self._scan_tables()
+        self._table_counts = [(ref, ref.count) for ref in self.mentions.refs.values()]
+        self.scan_documents()
 
-                if pair:
-                    first, last = ((table.text(r, c) or "").strip() for c in pair)
-                    first = "" if is_placeholder(first) else first
-                    last = "" if is_placeholder(last) else last
-                    if (first or last) and not project.is_code(first) and not project.is_code(last) \
-                            and classify_header(last or first) not in (FIRST, LAST, FULL):
-                        raw = f"{last}, {first}" if last and first else last or first
-                        note(raw)
-                        for c, kind, text in ((pair[0], FIRST, first), (pair[1], LAST, last)):
-                            if text:
-                                hits.append(CellHit(file, table, r, c, kind, [Segment(text, raw)]))
-                for c in singles:
-                    text = table.text(r, c)
-                    if not text or is_placeholder(text) or project.is_code(text) \
-                            or normalize_header(text) in ("name", "vorname", "nachname"):
-                        continue
-                    segments = []
-                    for is_name, piece in split_people(text):
-                        if is_name and parse_name(piece).key and not project.is_code(piece):
-                            raw = piece.strip()
-                            note(raw)
-                            segments.append(Segment(piece, raw))
-                        else:
-                            segments.append(Segment(piece))
-                    if any(s.raw for s in segments):
-                        hits.append(CellHit(file, table, r, c, FULL, segments))
-    return hits, mentions, genders
+    def _scan_tables(self) -> None:
+        project = self.project
+        for file in self.files:
+            label = str(file.relative)
+            for table in file.tables:
+                by_kind = {k: [c.index for c in table.columns if c.kind == k] for k in (FULL, FIRST, LAST)}
+                pair = (by_kind[FIRST][0], by_kind[LAST][0]) if by_kind[FIRST] and by_kind[LAST] else None
+                singles = [c for k in by_kind for c in by_kind[k] if not pair or c not in pair]
+                # Geschlecht und Geburtsdatum gehören nur dann sicher zum Namen,
+                # wenn es in der Zeile genau eine Person gibt.
+                personal = len(singles) + bool(pair) == 1
+                for r in range(table.data_start, len(table.rows)):
+                    gender = birth = ""
+                    if personal:
+                        birth = table.birth(r)
+                        if table.gender_col is not None:
+                            word = fold((table.text(r, table.gender_col) or "").strip())
+                            gender = _GENDERS.get(word, "")
+                    if pair:
+                        first, last = ((table.text(r, c) or "").strip() for c in pair)
+                        first = "" if is_placeholder(first) else first
+                        last = "" if is_placeholder(last) else last
+                        if (first or last) and not project.is_code(first) and not project.is_code(last) \
+                                and classify_header(last or first) not in (FIRST, LAST, FULL):
+                            raw = f"{last}, {first}" if last and first else last or first
+                            ref = self.mentions.add(raw, label, gender=gender, birth=birth)
+                            for c, kind, text in ((pair[0], FIRST, first), (pair[1], LAST, last)):
+                                if text:
+                                    self.cells.append(CellHit(file, table, r, c, kind, [Segment(text, ref)]))
+                    for c in singles:
+                        text = table.text(r, c)
+                        if not text or is_placeholder(text) or project.is_code(text) \
+                                or normalize_header(text) in ("name", "vorname", "nachname"):
+                            continue
+                        pieces = split_people(text)
+                        alone = sum(1 for name, _ in pieces if name) == 1
+                        segments = []
+                        for name, piece in pieces:
+                            ref = None
+                            if name and parse_name(name).key and not project.is_code(name):
+                                ref = self.mentions.add(name, label, gender=gender if alone else "",
+                                                        birth=birth if alone else "")
+                            segments.append(Segment(piece, ref))
+                        if any(s.ref for s in segments):
+                            self.cells.append(CellHit(file, table, r, c, FULL, segments))
+
+    @property
+    def documents(self) -> list[SourceFile]:
+        return [f for f in self.files if f.blocks is not None]
+
+    def scan_documents(self) -> None:
+        """Fließtext durchsuchen. Bekannte Namen aus Projekt und Tabellen helfen dabei."""
+        if not self.documents:
+            return
+        from . import detect
+        known, shown = PhraseIndex(), {}
+        for person in self.project.persons.values():
+            for name in [person.name] + [parse_name(a) for a in person.aliases]:
+                shown.setdefault(name.key, (name, person.display))
+        for ref in self.mentions.refs.values():
+            shown.setdefault(ref.name.key, (ref.name, ref.raw))
+        for name, display in shown.values():
+            if name.first_tokens:
+                known.add_name(name, display)
+        rejected = {parse_name(s.raw).key for s in self.suggestions if not s.accepted}
+        self.hits = []
+        for file in self.documents:
+            for hit in detect.detect(file.blocks, known, tuple(self.extra)):
+                if not Project.is_code(hit.raw):
+                    self.hits.append((file, hit))
+        # Was in einer Datei sicher ist, ist es auch in den anderen.
+        sure = {h.key for _, h in self.hits if h.sure}
+        for _, hit in self.hits:
+            hit.sure = hit.sure or hit.key in sure
+        self.suggestions = detect.suggestions([h for _, h in self.hits], set(self.project.ignored))
+        for item in self.suggestions:
+            item.accepted = parse_name(item.raw).key not in rejected
+
+    def add_name(self, name: str) -> int:
+        """Vom Nutzer ergänzter Name. Liefert die Zahl der Fundstellen."""
+        self.extra.append(name.strip())
+        self.scan_documents()
+        key = parse_name(name).key
+        return sum(1 for _, h in self.hits if h.sure and parse_name(h.raw).key == key)
+
+    def resolver(self) -> Resolver:
+        """Schließt die Suche ab: angenommene Funde werden zu Namensangaben."""
+        accepted = {parse_name(s.raw).key for s in self.suggestions if s.accepted}
+        mentions = copy.copy(self.mentions)
+        mentions.refs = dict(self.mentions.refs)
+        for ref, count in self._table_counts:       # evtl. zweiter Durchlauf nach "Zurück"
+            ref.pid, ref.count = None, count
+        for file, hit in self.hits:
+            hit.ref = None
+            if hit.sure or hit.key in accepted:
+                from .detect import context
+                hit.ref = mentions.add(hit.raw, str(file.relative), prose=True, gender=hit.gender,
+                                       context=context(hit))
+        project = self.project.clone()
+        remember_columns(project, self.files)
+        wanted = {parse_name(n).key for n in self.extra}
+        project.ignored = [k for k in project.ignored if k not in wanted]
+        for item in self.suggestions:
+            key = parse_name(item.raw).key
+            if not item.accepted and key not in project.ignored:
+                project.ignored.append(key)
+        return Resolver(project, mentions)
 
 
 # ---- Schreiben -----------------------------------------------------------
-def _free_target(folder: Path, relative: Path) -> Path:
+def _free_target(folder: Path, relative: Path, source: Path, subfolder: str) -> Path:
+    if (folder / relative).parent.resolve() == source.parent.resolve():
+        folder = folder / subfolder         # nie zwischen die Originale mischen
     target, n = folder / relative, 2
     while target.exists():
         target, n = folder / relative.with_name(f"{relative.stem} ({n}){relative.suffix}"), n + 1
@@ -180,13 +275,13 @@ def _free_target(folder: Path, relative: Path) -> Path:
     return target
 
 
-def _write(target: Path, file: SourceFile, xlsx: bytes, rows: list[list] | None) -> None:
+def _write(target: Path, file: SourceFile, data: bytes, rows: list[list] | None) -> None:
     tmp = target.with_name(target.name + ".teil")
     try:
         if file.csv_format:
             tables.write_csv(tmp, rows or [], file.csv_format)
         else:
-            tmp.write_bytes(xlsx)
+            tmp.write_bytes(data)
         os.replace(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
@@ -194,56 +289,19 @@ def _write(target: Path, file: SourceFile, xlsx: bytes, rows: list[list] | None)
 
 def _out_name(file: SourceFile, text_fn) -> Path:
     parts = [text_fn(p) for p in file.relative.parts[:-1]]
-    suffix = file.path.suffix if file.path.suffix.lower() != ".xls" else ".xlsx"
+    suffix = {".xls": ".xlsx", ".doc": ".docx"}.get(file.path.suffix.lower(), file.path.suffix)
     return Path(*parts, text_fn(file.relative.stem) + suffix)
 
 
-def _apply(file: SourceFile, edits: dict[int, dict[tuple[int, int], str]], text_fn,
-           value_map: dict[str, str]) -> tuple[bytes, list[list] | None, list[str]]:
-    """edits: Tabellennummer -> {(Zeile, Spalte): Text}"""
-    if file.csv_format:
-        cells = edits.get(0, {})
-        rows = [[cells.get((r, c)) or text_fn(v) for c, v in enumerate(row)]
-                for r, row in enumerate(file.tables[0].rows)]
-        return b"", rows, []
-    named = {file.tables[i].name: {f"{get_column_letter(c + 1)}{r + 1}": t
-                                   for (r, c), t in cells.items()} for i, cells in edits.items()}
-    data, notes = xlsx_rewrite.rewrite(file.xlsx, named, text_fn, value_map)
-    return data, None, notes
-
-
-def pseudonymize(files: list[SourceFile], hits: list[CellHit], project: Project,
-                 assignment: dict[str, int], folder: Path, progress=lambda i: None) -> list[FileResult]:
-    index = project.real_index()
-    text_fn = lambda text: index.replace(text, lambda pid: project.pseudonym(pid))
+def _export(files: list[SourceFile], folder: Path, subfolder: str, progress, convert) -> list[FileResult]:
+    """Gemeinsamer Rahmen: jede Datei einzeln umwandeln, Fehler betreffen nur diese Datei."""
     results = []
     for i, file in enumerate(files):
         result = FileResult(file.path)
-        edits: dict[int, dict[tuple[int, int], str]] = {}
-        value_map: dict[str, str] = {}
-        table_no = {id(t): n for n, t in enumerate(file.tables)}
-        for hit in (h for h in hits if h.file is file):
-            out, changed = "", False
-            for seg in hit.segments:
-                pid = assignment.get(parse_name(seg.raw).key) if seg.raw else None
-                if pid is None:
-                    out += seg.text
-                else:
-                    lead = seg.text[:len(seg.text) - len(seg.text.lstrip())]
-                    trail = seg.text[len(seg.text.rstrip()):]
-                    out += lead + project.pseudonym(pid, hit.kind) + trail
-                    changed, result.replaced = True, result.replaced + 1
-            if changed:
-                edits.setdefault(table_no[id(hit.table)], {})[(hit.row, hit.col)] = out
-                original = hit.table.text(hit.row, hit.col) or ""
-                if value_map.setdefault(original, out) != out:
-                    value_map[original] = "Person"      # mehrdeutig, z. B. nur Vorname
         try:
-            data, rows, notes = _apply(file, edits, text_fn, value_map)
-            relative = _out_name(file, text_fn)
-            result.leaks, result.hints = check(data, rows, relative, project)
-            result.hints += file.notes + notes
-            target = _free_target(folder, relative)
+            data, rows, relative = convert(file, result)
+            result.hints += file.notes
+            target = _free_target(folder, relative, file.path, subfolder)
             _write(target, file, data, rows)
             result.target = target
         except OSError as e:
@@ -255,31 +313,127 @@ def pseudonymize(files: list[SourceFile], hits: list[CellHit], project: Project,
     return results
 
 
-def check(data: bytes, rows: list[list] | None, relative: Path,
-          project: Project) -> tuple[list[str], list[str]]:
-    """Endkontrolle der fertigen Datei: Sind noch echte Namen darin?"""
+def _apply_tables(file: SourceFile, edits: dict[int, dict[tuple[int, int], str]], text_fn,
+                  value_map: dict[str, str]) -> tuple[bytes, list[list] | None, list[str]]:
+    """edits: Tabellennummer -> {(Zeile, Spalte): Text}"""
+    if file.csv_format:
+        cells = edits.get(0, {})
+        rows = [[cells.get((r, c)) or text_fn(v) for c, v in enumerate(row)]
+                for r, row in enumerate(file.tables[0].rows)]
+        return b"", rows, []
+    named = {file.tables[i].name: {f"{get_column_letter(c + 1)}{r + 1}": t
+                                   for (r, c), t in cells.items()} for i, cells in edits.items()}
+    data, notes = xlsx_rewrite.rewrite(file.data, named, text_fn, value_map)
+    return data, None, notes
+
+
+def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: None) -> list[FileResult]:
+    """`project` ist das fertig zugeordnete (und schon gespeicherte) Projekt."""
+    index = project.real_index()
+    unclear: set[str] = set()
+
+    def render(pids: tuple[int, ...]) -> str:
+        if len(pids) > 1:
+            unclear.add(project.pseudonyms(pids))
+        return project.pseudonyms(pids)
+
+    def text_fn(text: str) -> str:
+        return index.replace(text, render)
+
+    cells: dict[int, list[CellHit]] = {}
+    for hit in scan.cells:
+        cells.setdefault(id(hit.file), []).append(hit)
+    hits: dict[int, list[Hit]] = {}
+    for file, hit in scan.hits:
+        hits.setdefault(id(file), []).append(hit)
+
+    def convert(file: SourceFile, result: FileResult):
+        unclear.clear()
+        relative = _out_name(file, text_fn)
+        if file.blocks is not None:
+            found = [h for h in hits.get(id(file), []) if h.ref and h.ref.pid is not None]
+            spans = _document_spans(file, found, project, index, render)
+            result.replaced = sum(map(len, spans.values()))
+            data, notes = docx.rewrite(file.data, spans, text_fn)
+            rows, texts = None, docx.all_texts(data)
+            persons = {h.ref.pid for h in found}
+        else:
+            edits, value_map = _table_edits(file, cells.get(id(file), []), project, result)
+            data, rows, notes = _apply_tables(file, edits, text_fn, value_map)
+            texts = _csv_texts(rows) if rows is not None else xlsx_rewrite.all_texts(data)
+            persons = set(project.persons)
+        result.leaks, result.hints = check(texts, relative, project, persons)
+        result.hints += notes
+        result.hints += [f"Nicht eindeutig, wer gemeint ist: „{u}“" for u in sorted(unclear)]
+        return data, rows, relative
+
+    return _export(scan.files, folder, "Pseudonymisiert", progress, convert)
+
+
+def _table_edits(file: SourceFile, cell_hits: list[CellHit], project: Project, result: FileResult):
+    edits: dict[int, dict[tuple[int, int], str]] = {}
+    value_map: dict[str, str] = {}
+    table_no = {id(t): n for n, t in enumerate(file.tables)}
+    for hit in cell_hits:
+        out, changed = "", False
+        for seg in hit.segments:
+            if seg.ref is None or seg.ref.pid is None:
+                out += seg.text
+                continue
+            lead = seg.text[:len(seg.text) - len(seg.text.lstrip())]
+            trail = seg.text[len(seg.text.rstrip()):]
+            out += lead + project.pseudonym(seg.ref.pid, hit.kind) + trail
+            changed, result.replaced = True, result.replaced + 1
+        if changed:
+            edits.setdefault(table_no[id(hit.table)], {})[(hit.row, hit.col)] = out
+            original = hit.table.text(hit.row, hit.col) or ""
+            if value_map.setdefault(original, out) != out:
+                value_map[original] = "Person"      # mehrdeutig, z. B. nur Vorname
+    return edits, value_map
+
+
+def _document_spans(file: SourceFile, found: list[Hit], project: Project, index, render):
+    spans: dict[tuple[str, int], list[docx.Span]] = {}
+    for hit in found:
+        person, kind = project.persons[hit.ref.pid], hit.kind
+        name = parse_name(hit.raw)
+        if kind == FULL and project.style == STYLE_FAKE and len(name.tokens) == 1 \
+                and name.tokens[0] in person.name.last_tokens:
+            kind = LAST                             # "Frau Schmidt" -> "Frau Winterfeld"
+        spans.setdefault((hit.block.part, hit.block.index), []).append(
+            (hit.start, hit.end, project.pseudonym(person.id, kind)))
+    # Namen, die erst durch eine andere Datei bekannt wurden
+    for block in file.blocks:
+        own = spans.get((block.part, block.index), [])
+        more = [s for s in index.spans(block.text, render)
+                if not any(s[0] < e and b < s[1] for b, e, _ in own)]
+        if more:
+            spans[(block.part, block.index)] = own + more
+    return spans
+
+
+def _csv_texts(rows: list[list]):
+    for r, row in enumerate(rows):
+        for c, value in enumerate(row):
+            yield f"Zeile {r + 1}, Spalte {c + 1}", value
+
+
+def check(texts, relative: Path, project: Project, persons: set[int]) -> tuple[list[str], list[str]]:
+    """Endkontrolle der fertigen Datei: Sind noch echte Namen darin?
+
+    Liefert (volle Namen, einzelne Nachnamen der Personen `persons`).
+    """
     index, fakes = project.real_index(), project.fake_index()
     ignored = set(project.ignored)
-    single: dict[str, str] = {}
-    for person in project.persons.values():
+    single = set()
+    for pid in persons:
+        person = project.persons[pid]
         for name in [person.name] + [parse_name(a) for a in person.aliases]:
-            for shown in re.split(r"[\s\-]+", name.last):
-                token = fold(shown)
-                if len(token) > 2 and token not in ("von", "van", "der", "den", "del", "zur", "zum"):
-                    single[token] = shown
-
-    def sources():
-        yield "Dateiname", str(relative)
-        if rows is not None:
-            for r, row in enumerate(rows):
-                for c, value in enumerate(row):
-                    yield f"Zeile {r + 1}, Spalte {c + 1}", value
-        else:
-            yield from xlsx_rewrite.all_texts(data)
-
+            single |= {t for t in name.last_tokens
+                       if len(t) > 2 and t not in ("von", "van", "der", "den", "del", "zur", "zum")}
     leaks: dict[str, None] = {}
     hints: dict[str, None] = {}
-    for where, text in sources():
+    for where, text in itertools.chain([("Dateiname", str(relative))], texts):
         if not text or len(text) < 3:
             continue
         for start, end, _, _ in index.find(text):
@@ -289,7 +443,7 @@ def check(data: bytes, rows: list[list] | None, relative: Path,
             continue
         for match in WORD.finditer(rest):
             word = fold(match.group())
-            hit = single.get(word) or (single.get(word[:-1]) if word.endswith("s") else None)
+            hit = word in single or word.endswith("s") and word[:-1] in single
             # Kleingeschriebenes ("klein", "lang") nur in E-Mail-Adressen beachten
             if hit and (match.group()[0].isupper() or "@" in rest):
                 hints[f"{where}: Nachname „{match.group()}“ kommt noch vor."] = None
@@ -300,49 +454,42 @@ def check(data: bytes, rows: list[list] | None, relative: Path,
 def restore(files: list[SourceFile], project: Project, folder: Path,
             progress=lambda i: None) -> list[FileResult]:
     """Pseudonyme wieder durch die echten Namen ersetzen (beide Stile)."""
-    fakes = project.fake_index()
     by_last = project.person_by_fake_last()
-    counter = [0]
 
-    def text_fn(text: str) -> str:
-        new = project.restore_codes(text)
-        new = fakes.replace(new, lambda pid: project.persons[pid].display)
-        counter[0] += new != text
-        return new
+    def convert(file: SourceFile, result: FileResult):
+        def text_fn(text: str) -> str:
+            spans = project.restore_spans(text)
+            result.replaced += len(spans)
+            return apply_spans(text, spans) if spans else text
 
-    results = []
-    for i, file in enumerate(files):
-        result, counter[0] = FileResult(file.path), 0
-        edits: dict[int, dict[tuple[int, int], str]] = {}
-        # Getrennte Spalten Vorname/Nachname: Person über den eindeutigen Ersatz-Nachnamen finden
-        for n, table in enumerate(file.tables):
-            first = next((c.index for c in table.columns if c.kind == FIRST), None)
-            last = next((c.index for c in table.columns if c.kind == LAST), None)
-            if last is None:
-                continue
-            for r in range(table.data_start, len(table.rows)):
-                name = parse_name((table.text(r, last) or "") + ",")
-                person = by_last.get(" ".join(name.last_tokens))
-                if person is None:
-                    continue
-                cells = edits.setdefault(n, {})
-                if person.last:
-                    cells[(r, last)] = person.last
-                if first is not None and person.first \
-                        and fold(table.text(r, first) or "") == fold(person.fake_first):
-                    cells[(r, first)] = person.first
-                counter[0] += 1
-        try:
-            data, rows, notes = _apply(file, edits, text_fn, {})
-            target = _free_target(folder, _out_name(file, text_fn))
-            _write(target, file, data, rows)
-            result.target, result.replaced, result.hints = target, counter[0], notes
-            if not counter[0]:
-                result.hints.append("Keine Pseudonyme dieses Projekts gefunden.")
-        except OSError as e:
-            result.error = f"Konnte nicht gespeichert werden: {e.strerror or e}"
-        except Exception as e:
-            result.error = f"Unerwarteter Fehler ({type(e).__name__}). Es wurde nichts gespeichert."
-        results.append(result)
-        progress(i + 1)
-    return results
+        relative, rows = _out_name(file, text_fn), None
+        result.replaced = 0
+        if file.blocks is not None:
+            spans = {(b.part, b.index): found for b in file.blocks
+                     if (found := project.restore_spans(b.text))}
+            data, notes = docx.rewrite(file.data, spans, text_fn)
+            result.replaced += sum(map(len, spans.values()))
+        else:
+            data, rows, notes = _apply_tables(file, _first_names(file, by_last), text_fn, {})
+        result.hints += notes
+        if not result.replaced:
+            result.hints.append("Keine Pseudonyme dieses Projekts gefunden.")
+        return data, rows, relative
+
+    return _export(files, folder, "Wiederhergestellt", progress, convert)
+
+
+def _first_names(file: SourceFile, by_last: dict[str, Person]):
+    """Getrennte Spalten: Ersatz-Vornamen sind nicht einmalig, daher über den Nachnamen suchen."""
+    edits: dict[int, dict[tuple[int, int], str]] = {}
+    for n, table in enumerate(file.tables):
+        first = next((c.index for c in table.columns if c.kind == FIRST), None)
+        last = next((c.index for c in table.columns if c.kind == LAST), None)
+        if first is None or last is None:
+            continue
+        for r in range(table.data_start, len(table.rows)):
+            name = parse_name((table.text(r, last) or "") + ",")
+            person = by_last.get(" ".join(name.last_tokens))
+            if person and person.first and fold(table.text(r, first) or "") == fold(person.fake_first):
+                edits.setdefault(n, {})[(r, first)] = person.first
+    return edits

@@ -11,20 +11,23 @@ import xlwt
 
 from pseudo_app import engine
 from pseudo_app.project import Project
-from pseudo_app.resolver import Resolver
 
 from conftest import TESTDATEN
+
+
+TABLES = [TESTDATEN / n for n in ("01_kunden_einfach.xlsx", "02_mitarbeiter_schreibweisen_Max_Müller.xlsx",
+                                  "03_teilnehmer_international.xlsx")]
 
 
 def run(inputs, project, folder, style="code"):
     paths, _ = engine.collect_paths(inputs)
     files = [engine.load(p, r, project) for p, r in paths]
-    hits, mentions, genders = engine.find_names(files, project)
-    resolver = Resolver(project, mentions, genders)
+    scan = engine.Scan(files, project)
+    resolver = scan.resolver()
     while q := resolver.next_question():
-        resolver.answer(q.candidates[0][0].id)
+        resolver.answer(None if q.same_name else q.candidates[0][0].id)
     resolver.project.style = style
-    return resolver.project, engine.pseudonymize(files, hits, resolver.project, resolver.assignment, folder)
+    return resolver.project, engine.pseudonymize(scan, resolver.project, folder)
 
 
 def undo(results, project, folder):
@@ -43,8 +46,8 @@ def everything(path) -> str:
 
 @pytest.mark.parametrize("style", ["code", "fake"])
 def test_testdaten(tmp_path, style):
-    before = {p: hashlib.sha256(p.read_bytes()).digest() for p in TESTDATEN.glob("*.xlsx")}
-    project, results = run([TESTDATEN], Project("p"), tmp_path / "aus", style)
+    before = {p: hashlib.sha256(p.read_bytes()).digest() for p in TABLES}
+    project, results = run(TABLES, Project("p"), tmp_path / "aus", style)
     assert before == {p: hashlib.sha256(p.read_bytes()).digest() for p in before}
     assert len(results) == 3 and len(project.persons) == 16
     for r in results:
@@ -157,18 +160,19 @@ def test_hidden_places(tmp_path):
 
 def test_check_reports_remaining_names(tmp_path):
     project, _ = run([make(tmp_path / "a.xlsx", [["Name"], ["Max Müller"]])], Project("p"), tmp_path / "aus")
-    leaks, hints = engine.check(b"", [["Max Müller"], ["m.mueller@example.com"]], Path("x.csv"), project)
+    texts = engine._csv_texts([["Max Müller"], ["m.mueller@example.com"]])
+    leaks, hints = engine.check(texts, Path("x.csv"), project, {1})
     assert len(leaks) == 1 and any("mueller" in h for h in hints)
 
 
 def test_ignored_and_placeholder(tmp_path):
     src = make(tmp_path / "a.xlsx", [["Name"], ["Max Müller"], ["unbekannt"], ["-"], ["Zwischensumme"]])
     files = [engine.load(src, Path("a.xlsx"), Project("p"))]
-    hits, mentions, genders = engine.find_names(files, Project("p"))
-    r = Resolver(Project("p"), mentions, genders)
+    scan = engine.Scan(files, Project("p"))
+    r = scan.resolver()
     assert r.next_question() is None and len(r.project.persons) == 2
-    r.exclude({p.id for p in r.project.persons.values() if p.display == "Zwischensumme"}, Project("p"))
-    res = engine.pseudonymize(files, hits, r.project, r.assignment, tmp_path / "aus")
+    r.exclude({p.id for p in r.project.persons.values() if p.display == "Zwischensumme"})
+    res = engine.pseudonymize(scan, r.project, tmp_path / "aus")
     assert [x[0] for x in grid(res[0].target)] == ["Name", "Person_001", "unbekannt", "-", "Zwischensumme"]
 
 
@@ -178,3 +182,15 @@ def test_bad_files(tmp_path):
     for name, word in (("kaputt.xlsx", "beschädigt"), ("geschuetzt.xlsx", "Passwort")):
         with pytest.raises(engine.FileProblem, match=word):
             engine.load(tmp_path / name, Path(name), Project("p"))
+
+
+def test_namesakes_file(tmp_path):
+    _, res = run([TESTDATEN / "04_namensvettern.xlsx"], Project("p"), tmp_path)
+    one, two = grid(res[0].target, 0), grid(res[0].target, 1)
+    assert one[1][0] != two[1][0] and one[2][0] == two[2][0]
+
+
+def test_saving_next_to_originals_uses_subfolder(tmp_path):
+    src = make(tmp_path / "a.xlsx", [["Name"], ["Max Müller"]])
+    _, res = run([src], Project("p"), tmp_path)
+    assert res[0].target == tmp_path / "Pseudonymisiert" / "a.xlsx"

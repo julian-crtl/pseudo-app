@@ -1,7 +1,8 @@
-"""Erzeugt Test-Excel-Dateien. Alle Namen und Daten sind frei erfunden."""
+"""Erzeugt Test-Dateien für Excel und Word. Alle Namen und Daten sind frei erfunden."""
 from datetime import date
 from pathlib import Path
 
+from docx import Document
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
 from openpyxl.comments import Comment
@@ -112,8 +113,55 @@ def international():
     wb.save(ORDNER / "03_teilnehmer_international.xlsx")
 
 
+def namensvettern():
+    """Zwei verschiedene Personen, die exakt gleich heißen."""
+    wb = neu()
+    kopf = ["Name", "Geburtsdatum", "Geschlecht"]
+    blatt(wb, "Filiale 1", kopf, [("Thomas Weber", date(1970, 2, 1), "m"), ("Eva Lang", date(1985, 6, 6), "w")])
+    blatt(wb, "Filiale 2", kopf, [("Thomas Weber", date(1999, 9, 30), "m"), ("Eva Lang", date(1985, 6, 6), "w")])
+    wb.save(ORDNER / "04_namensvettern.xlsx")
+
+
+def brief():
+    d = Document()
+    d.core_properties.author = "Sabine Köhler"
+    d.sections[0].header.paragraphs[0].text = "Aktenzeichen 12/2024 – Max Müller"
+    d.add_heading("Beschwerde von Max Müller", 1)
+    d.add_paragraph("Sehr geehrte Frau Schmidt,")
+    p = d.add_paragraph("am Montag hat sich ")
+    p.add_run("Max ").bold = True               # Name absichtlich auf mehrere Abschnitte verteilt
+    p.add_run("Mül")
+    p.add_run("ler").italic = True
+    p.add_run(" bei uns gemeldet. Herr Müller war mit der Lieferung nicht zufrieden. "
+              "Müllers Antrag liegt bei.")
+    d.add_paragraph("Seine Schwester Maria Müller und Dr. Mohammed al-Farsi waren ebenfalls anwesend. "
+                    "Die Schäferstraße in Bad Homburg wurde am Freitag gesperrt.")
+    d.add_paragraph("Zeugin Klein sagte aus, dass Koch nicht anwesend war.")
+    d.add_paragraph("Rückfragen bitte an max.mueller@example.com.")
+    d.add_paragraph("Mit freundlichen Grüßen\nSabine Köhler")
+    d.save(ORDNER / "05_brief.docx")
+
+
+def protokoll():
+    d = Document()
+    d.add_heading("Protokoll der Teamsitzung", 1)
+    d.add_paragraph("Leitung: Peter Wagner")
+    t = d.add_table(rows=1, cols=3)
+    for z, text in zip(t.rows[0].cells, ("Teilnehmer", "Abteilung", "Unterschrift")):
+        z.text = text
+    for name, abteilung in (("Schmidt, Anna", "Einkauf"), ("Nguyễn Thị Lan", "Versand"), ("Tim Lang", "IT")):
+        zeile = t.add_row().cells
+        zeile[0].text, zeile[1].text = name, abteilung
+    d.add_paragraph("Frau Schmidt berichtet über den Einkauf. Der Winter war lang, die Kosten stiegen.")
+    d.add_paragraph("Die Deutsche Bank und das Max-Planck-Institut haben noch nicht geantwortet.")
+    d.save(ORDNER / "06_protokoll.docx")
+
+
 if __name__ == "__main__":
     kunden()
     schreibweisen()
     international()
+    namensvettern()
+    brief()
+    protokoll()
     print("Testdateien erzeugt in", ORDNER)

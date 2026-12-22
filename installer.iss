@@ -2,7 +2,7 @@
 [Setup]
 AppId={{6B0B6E0B-7C0B-4E57-9D53-5B0F6F0C2A11}
 AppName=Pseudonymisierer
-AppVersion=0.1.0
+AppVersion=0.2.0
 DefaultDirName={localappdata}\Programs\Pseudonymisierer
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -12,7 +12,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=dist
 OutputBaseFilename=Pseudonymisierer-Setup
-Compression=lzma2
+Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 

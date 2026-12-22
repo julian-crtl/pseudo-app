@@ -4,3 +4,7 @@ lxml==6.2.1
 xlrd==2.0.2
 cryptography==51.0.1
 rapidfuzz==4.0.1
+spacy==3.8.21
+gender-guesser==0.4.0
+de_core_news_lg @ https://github.com/explosion/spacy-models/releases/download/de_core_news_lg-3.8.0/de_core_news_lg-3.8.0-py3-none-any.whl
+pywin32; sys_platform == "win32"

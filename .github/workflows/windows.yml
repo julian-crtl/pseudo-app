@@ -6,12 +6,12 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write     # nur zum Ablegen der Installationsdatei unter "Releases"
 
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,7 +28,7 @@ jobs:
         shell: pwsh
         run: |
           $p = Start-Process "dist\Pseudonymisierer\Pseudonymisierer.exe" -ArgumentList "--selbsttest" -PassThru
-          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "App hat sich nicht beendet" }
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "App hat sich nicht beendet" }
           if ($p.ExitCode -ne 0) { throw "App-Start fehlgeschlagen: $($p.ExitCode)" }
       - name: Installationsprogramm bauen
         shell: pwsh
@@ -37,8 +37,11 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer-Bau fehlgeschlagen" }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Pseudonymisierer-Setup
-          path: dist/Pseudonymisierer-Setup.exe
-          if-no-files-found: error
+      # Als Release statt "Artifact": die Datei ist wegen des Sprachmodells mehrere hundert MB groß.
+      - name: Installationsdatei veröffentlichen (nur im privaten Repository sichtbar)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" dist/Pseudonymisierer-Setup.exe --target "${{ github.sha }}" --title "Pseudonymisierer Build ${{ github.run_number }}" --notes "Automatisch gebaut und getestet."
+          if ($LASTEXITCODE -ne 0) { throw "Release fehlgeschlagen" }
