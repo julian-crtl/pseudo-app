@@ -230,6 +230,9 @@ class OptionsDialog(Dialog):
         self.style_box, self.address_box = style_combo(project.style), address_combo(project.address_mode)
         self.detail_boxes = {kind: mode_combo(f"{details.PREFIX[kind]}_001", project.detail_modes.get(kind, details.KEEP))
                              for kind in details.KINDS}
+        births = self.detail_boxes[details.BIRTH]
+        births.insertItem(2, "Nur das Jahr behalten (1951)", details.YEAR)
+        births.setCurrentIndex(births.findData(project.detail_modes.get(details.BIRTH, details.KEEP)))
         form = QFormLayout()
         form.setSpacing(8)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
@@ -241,7 +244,7 @@ class OptionsDialog(Dialog):
             form.addRow(caption, field)
         self.box.addLayout(form)
         self.box.addWidget(label("Pseudonymisiert: Gleiche Angaben bekommen dasselbe Pseudonym und lassen sich wiederherstellen "
-                                 "(außer in PDFs). Geschwärzt: unwiderruflich entfernt, in Word und Excel steht dann █████.", "info"))
+                                 "(außer in PDFs). Geschwärzt oder nur das Jahr: nicht wiederherstellbar.", "info"))
         self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Übernehmen", self.accept, True)))
 
 

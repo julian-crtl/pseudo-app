@@ -158,3 +158,16 @@ def test_same_number_across_files_and_storage(letter, tmp_path):
     other = make(tmp_path / "b.xlsx", [["Name", "Telefon"], ["Eva Lang", "0661/99887766"], ["Tim Lang", "0661-123456"]])
     p, res = run([other], p, tmp_path / "b")
     assert [r[1] for r in grid(res[0].target)[1:]] == ["Telefon_002", "Telefon_001"]
+
+
+def test_only_year(letter, tmp_path):
+    p, res = run([letter], project(details.YEAR, BIRTH), tmp_path / "a")
+    out = lines(res[0].target)
+    assert out[0].endswith("geb. 1951, wohnt in Fulda.") and "1990" in out and "(1951) wurde am 03.02.2024" in out[-1]
+    assert "14.08" not in "".join(out) and not p.details and not res[0].hints
+    rows = [["Name", "Geburtsdatum"], ["Max Müller", datetime(1980, 5, 12)], ["Eva Lang", "03.04.85"]]
+    _, res = run([make(tmp_path / "a.xlsx", rows)], project(details.YEAR, BIRTH), tmp_path / "b")
+    assert [r[1] for r in grid(res[0].target)[1:]] == ["1980", "1985"]
+    _, res = run([TESTDATEN / "07_rechnung.pdf"], project(details.YEAR, BIRTH), tmp_path / "c")
+    text = pymupdf.open(res[0].target)[0].get_text()
+    assert "1995" in text and "14.06" not in everything(res[0].target)

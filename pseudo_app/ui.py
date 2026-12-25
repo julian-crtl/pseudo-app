@@ -1008,7 +1008,7 @@ class MainWindow(QMainWindow):
             self.review.setItem(r, 0, check_item(name not in more.skipped, f"angabe:{name}"))
             hidden = more.mode(entry.kind) == address.BLACK
             for c, text in enumerate((entry.value, details.PREFIX[entry.kind].replace("nr", "nummer").replace("Telefon", "Telefonnummer"),
-                                      "geschwärzt" if hidden else entry.code), 1):
+                                      "geschwärzt" if hidden else more.render(name)), 1):
                 item = QTableWidgetItem(text)
                 item.setToolTip(text)
                 if c == 2 or hidden and c == 3:
@@ -1140,7 +1140,9 @@ class MainWindow(QMainWindow):
         if book.mode == address.CODE:
             for entry in book.entries.values():
                 self.names_by_label |= {book.render(entry, "Straße"): entry.street, book.render(entry, "Ort"): entry.place}
-        self.names_by_label |= {d.code: d.value for d in self.scan.details.entries.values()}
+        more = self.scan.details
+        self.names_by_label |= {more.render(n): "Geburtsjahr" if more.mode(d.kind) == details.YEAR else d.value
+                                for n, d in more.entries.items()}
         self.names_by_label[address.BAR] = "Weitere Angaben"
         self.save_button.setText(self._save_text())
         self._go("preview")

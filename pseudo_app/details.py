@@ -8,6 +8,7 @@ from .address import BAR, BLACK, CODE, KEEP, joined
 
 BIRTH, PHONE, INSURANCE = "birth", "phone", "insurance"
 KINDS = (BIRTH, PHONE, INSURANCE)
+YEAR = "year"           # nur Geburtsdaten: vom Datum bleibt das Jahr, nicht wiederherstellbar
 PREFIX = {BIRTH: "Geburtsdatum", PHONE: "Telefon", INSURANCE: "Versichertennr"}
 TITLES = {BIRTH: "Geburtsdaten", PHONE: "Telefonnummern", INSURANCE: "Versichertennummern"}
 
@@ -164,7 +165,8 @@ class DetailBook:
 
     def render(self, name: str) -> str:
         entry = self.entries[name]
-        return BAR if self.mode(entry.kind) == BLACK else entry.code
+        mode = self.mode(entry.kind)
+        return BAR if mode == BLACK else entry.key[:4] if mode == YEAR else entry.code
 
     def replacement(self, kind: str, key: str) -> str | None:
         name = f"{kind}|{key}"

@@ -28,6 +28,7 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
 - Unter „Optionen“ lässt sich je Projekt wählen, was mit Adressen geschieht: stehen lassen, pseudonymisieren
   („Straße_001“, „Ort_001“, wiederherstellbar) oder schwärzen (nicht wiederherstellbar). Erkannt werden Straße mit
   Hausnummer und Postleitzahl mit Ort, nicht aber ein Ortsname allein („wohnt in Fulda“).
+- Bei Geburtsdaten lässt sich zusätzlich nur das Jahr behalten („geb. 1951“, nicht wiederherstellbar).
 - Dieselbe Auswahl gibt es einzeln für Geburtsdaten (mit „geb.“, „Geburtsdatum“ o. Ä. oder als Tabellenspalte),
   Telefonnummern und Versichertennummern (Krankenversichertennummern auch ohne Beschriftung, per Prüfziffer).
   In Excel wird aus einem wiederhergestellten Geburtsdatum Text statt eines Datumswerts.
