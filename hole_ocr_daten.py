@@ -3,6 +3,7 @@
 Die fertige App enthält die Datei bereits und lädt selbst nie etwas aus dem Internet.
 """
 import hashlib
+import time
 import urllib.request
 from pathlib import Path
 
@@ -15,12 +16,25 @@ def pruefsumme(daten: bytes) -> str:
     return hashlib.sha256(daten).hexdigest()
 
 
+def lade() -> bytes:
+    """Mehrere Versuche: der Server ist gelegentlich kurz überlastet."""
+    for pause in (5, 15, 30, 60, None):
+        try:
+            with urllib.request.urlopen(URL, timeout=120) as antwort:
+                return antwort.read()
+        except OSError as fehler:
+            if pause is None:
+                raise
+            print(f"Download fehlgeschlagen ({fehler}), neuer Versuch in {pause} s")
+            time.sleep(pause)
+    raise AssertionError
+
+
 if __name__ == "__main__":
     if ZIEL.exists() and pruefsumme(ZIEL.read_bytes()) == SHA256:
         print("Sprachdaten sind schon da.")
     else:
-        with urllib.request.urlopen(URL, timeout=120) as antwort:
-            daten = antwort.read()
+        daten = lade()
         if pruefsumme(daten) != SHA256:
             raise SystemExit("Prüfsumme stimmt nicht – Datei wird nicht verwendet.")
         ZIEL.parent.mkdir(exist_ok=True)
