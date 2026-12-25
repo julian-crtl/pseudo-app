@@ -12,7 +12,7 @@ from .blocks import Block
 from .lexicon import AFTER_TITLE_NOT_NAME, ROLE_WORDS, SURNAMES, first_name_gender
 from .names import (PhraseIndex, WORD, _PARTICLES, fold, is_placeholder, parse_name, split_people,
                     strip_titles)
-from .project import FULL
+from .project import FIRST, FULL, LAST
 from .tables import classify_header
 
 # Ein Punkt gehört nur zu Abkürzungen ("M. Müller"), sonst endet dort der Satz
@@ -22,6 +22,9 @@ _TITLE = r"(?:Herrn?|Frau|Hr\.|Fr\.|Dr\.|Prof\.|Professorin|Professor|Familie|Fa
 _TITLED = re.compile(rf"\b{_TITLE}(?:\s*(?:Dr\.|Prof\.|med\.|jur\.|rer\.|nat\.|phil\.|h\.\s?c\.|Dipl\.-\w+\.))*"
                      rf"[ \u00a0]+(?P<name>(?:{_PART}[ \u00a0]+)*{_CAP}(?:[ \u00a0]+(?:{_PART}[ \u00a0-]+)*{_CAP}){{0,3}})")
 _PAIR = re.compile(rf"(?<![\w-])(?P<name>{_CAP}(?:[ \u00a0]+{_PART})*[ \u00a0-]+{_CAP})(?![\w-])")
+# "Patientin Erika Beispiel": gilt auch, wenn der Nachname ein normales Wort ist
+_PATIENT = re.compile(rf"\b(?:Patient(?:in)?|Pat\.|Versicherter?|Betrifft|Betreff|Ehemann|Ehefrau|Sohn|Tochter|Mutter|Vater|Bruder)"
+                      rf"[ \u00a0]*:?[ \u00a0]+(?P<name>{_CAP}(?:[ \u00a0]+{_CAP})?(?:[ \u00a0]+{_PART})*[ \u00a0]+{_CAP})(?![\w-])")
 _LABEL = re.compile(r"^\s*(?P<label>[^:\n\t]{3,40}):[ \t\u00a0]*(?P<value>[^\n\t;]+)")
 _GENDER_BEFORE = re.compile(r"\b(Herrn?|Hr\.|Frau|Fr\.)\s+(?:(?:Prof|Dr|Dipl|med|jur|rer|nat|phil)\S*\s+)*$")
 _JOB = re.compile(r"\w*(?:therapeut|psycholog|ärztin|arzt|chirurg|pfleger|schwester|helfer|operateur|untersucher)(?:in)?", re.I)
@@ -33,6 +36,7 @@ _ORG = re.compile(r"\s*(?:GmbH|AG|KG|OHG|GbR|UG|mbH|SE|e\.\s?V\.|&|Stiftung|Inst
 _STREET = re.compile(r"(?:weg|platz|allee|gasse|ring|damm|ufer)$", re.I)
 
 CONTEXT = 38
+NAME_KINDS = (FULL, FIRST, LAST)
 
 
 @dataclass
@@ -153,7 +157,7 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
     for block, doc in zip(blocks, docs):
         text, f = block.text, _Finder(block)
         finders.append(f)
-        if block.kind:                                      # Namensspalte in einer Word-Tabelle
+        if block.kind in NAME_KINDS:                        # Namensspalte in einer Word-Tabelle
             pos = 0
             for name, piece in split_people(text):
                 if name:
@@ -180,6 +184,13 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
                             and token.pos_ == "NOUN" and token.ent_type_ != "PER":
                         end = token.idx
                 f.add(start, end, True, 2)
+        for m in _PATIENT.finditer(text):
+            if _good_name(m.group("name")):
+                words = m.group("name").split()             # "Patient Tim Lang Aufnahme": drittes Wort nur als Name
+                end = m.end("name")
+                if len(words) == 3 and words[1].lower() in SURNAMES:
+                    end = m.start("name") + m.group("name").index(words[1]) + len(words[1])
+                f.add(m.start("name"), end, True, 3)
         for m in _NURSE.finditer(text):                     # "Schwester Marit"
             if first_name_gender(m.group("name")) is not None:
                 f.add(*m.span("name"), False, 4)
@@ -208,9 +219,14 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
 
     # Zweiter Durchgang: einzelne Namensteile, die im selben Dokument schon voll vorkommen
     full = [parse_name(h.raw) for f in finders for h in f.result() if h.sure]
+    titled = {parse_name(h.raw).last_tokens for f in finders for h in f.result() if h.titled and h.sure}
+    for f in finders:                   # "Frau Beispiel" im Text macht auch "Erika Beispiel" sicher
+        for m in _PAIR.finditer(f.block.text) if f.block.kind not in NAME_KINDS else ():
+            if _good_name(m.group("name")) and parse_name(m.group("name")).last_tokens in titled:
+                f.add(*m.span(), True, 3)
     parts = {t for n in full if n.completeness for t in n.tokens if len(t) > 2 and t not in _PARTICLES}
     for f, doc in zip(finders, docs):
-        if f.block.kind:
+        if f.block.kind in NAME_KINDS:
             continue
         text = f.block.text
         for m in WORD.finditer(text):

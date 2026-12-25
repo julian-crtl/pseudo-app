@@ -99,6 +99,11 @@ SENTENCES = [("Frau Dr. Yuki Tanaka leitet das Labor.", ["Yuki Tanaka"]),
              ("Kontakt: Chukwuemeka Okafor, Einkauf", ["Chukwuemeka Okafor"]),
              ("Łukasz Kowalski hat am Freitag gekündigt.", ["Łukasz Kowalski"]),
              ("Anna Müller-Schmidt rief an.", ["Anna Müller-Schmidt"]),
+             ("Patientin Erika Beispiel, geb. 14.08.1951, wohnt in Fulda.", ["Erika Beispiel"]),
+             ("Die Patientin Rosa Sommer klagt über Husten.", ["Rosa Sommer"]),
+             ("Patient Karl Heinz Winter wurde entlassen.", ["Karl Heinz Winter"]),
+             ("Patient Morbus Crohn bekannt.", []),
+             ("Der Patient Kommt zur Kontrolle.", []),
              ("Der Koch kocht im Winter gerne Suppe.", []),
              ("Die Allgemeinen Geschäftsbedingungen der Deutschen Bank gelten.", []),
              ("Das Projekt Alpha wird im März in Hamburg abgeschlossen.", [])]
@@ -156,3 +161,12 @@ def test_known_name_in_mail_address(tmp_path):
     assert [p.display for p in project.persons.values()] == ["Max Müller", "Eva Lang"]
     assert texts(res[0].target) == [
         "Mail an Person_001@example.com oder Person_001@example.com, Betreff Person_002."]
+
+
+def test_title_elsewhere_helps(tmp_path):
+    from pseudo_app.detect import detect
+    from pseudo_app.names import PhraseIndex
+    blocks = [docx.Block("d", i, t) for i, t in enumerate(("Erika Beispiel kam heute.", "Frau Beispiel geht es gut.", "Zum Beispiel Husten."))]
+    hits = detect(blocks, PhraseIndex())
+    assert ("Erika Beispiel", True, 0) in [(h.raw, h.sure, h.block.index) for h in hits]
+    assert not any(h.block.index == 2 and h.sure for h in hits)

@@ -129,7 +129,8 @@ def _generic(root, part: str, text_fn, value_map: dict[str, str]) -> None:
         if el.text and el.text.strip():
             el.text = exact.get(el.text) or text_fn(el.text)
         use = exact or (value_map if tag == "filter" else {})
-        scrub_attributes(el, text_fn, use)
+        if tag != "d":          # Datumswerte im Pivot-Speicher müssen gültige Daten bleiben
+            scrub_attributes(el, text_fn, use)
 
 
 def _clean_workbook(root) -> None:

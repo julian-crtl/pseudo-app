@@ -228,6 +228,7 @@ def test_fits_small_laptop(window):
     for item in (w.next_button, w.edit_button, w.remove_button, w.project_actions[1]):
         assert item.isVisible() and item.width() >= item.sizeHint().width() - 2, item.text()
     assert w.file_table.columnWidth(1) > 200
+    assert not w.drop.isVisible() and w.file_table.viewport().height() >= 3 * 52      # mindestens drei Dateien
     w.files = [ui.engine.load(TESTDATEN / FILES[1], Path(FILES[1]), w.store.project)]
     w.show_columns()
     app.processEvents()
@@ -323,17 +324,20 @@ def test_address_option(window, tmp_path, monkeypatch):
     def choose():
         d = QApplication.activeModalWidget()
         d.address_box.setCurrentIndex(d.address_box.findData(address.CODE))
+        d.detail_boxes["birth"].setCurrentIndex(d.detail_boxes["birth"].findData(address.BLACK))
+        assert d.sizeHint().height() < 540          # passt auf kleine Laptops
         shot(d, "12_optionen")
         d.accept()
 
     QTimer.singleShot(50, choose)
     w.edit_options()
-    assert w.store.project.address_mode == address.CODE and "ersetzen" in w.option_label.text()
+    assert w.store.project.address_mode == address.CODE and w.option_label.text() == "Ersetzt Namen + 2 weitere Angaben"
     w.analyze()
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "suggestions")
     w.suggestions_done()
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "review")
-    last = w.review.rowCount() - 1
+    last = w.review.rowCount() - 1 - 3                      # danach drei Geburtsdaten
+    assert w.review.item(last + 1, 3).text() == "geschwärzt" and "3 weitere Angaben" in w.review_info.text()
     assert w.review.item(last, 1).text() == "Schäferstraße 12, 61348 Bad Homburg"
     assert w.review.item(last, 3).text() == "Straße_001, Ort_001"
     shot(w, "13_adressen")
@@ -344,4 +348,54 @@ def test_address_option(window, tmp_path, monkeypatch):
     w._go("review")
     w.review.item(last, 0).setCheckState(ui.Qt.CheckState.Unchecked)
     w.review_done()
+    assert sum(t == address.BAR for _, t, _ in w.page_view.bars) == 3
     assert not {"Straße_001", "Ort_001"} & {t for _, t, _ in w.page_view.bars}
+
+
+def test_choose_all_or_none(window, tmp_path):
+    app, w = window
+    from pseudo_app.project import ProjectStore
+    from test_files import make
+    w.store = ProjectStore.create("Auswahl", "geheim123")
+    w.show_files()
+    assert not w.choice_row.isVisible()                     # leere Liste: nichts auszuwählen
+    files = [make(tmp_path / f"{n}.xlsx", [["Name"], ["Max Müller"]]) for n in "abc"]
+    w.add_paths(files)
+    assert w.next_button.text() == "3 Dateien pseudonymisieren" and not w.all_button.isEnabled()
+    wait_for(app, lambda: not w.scanning)
+    for _ in range(3):
+        app.processEvents()
+    for b in w.project_buttons.values():
+        assert b.isVisible() and b.height() > 20 and b.width() > 100
+    w.none_button.click()
+    assert not w._chosen() and not w.next_button.isEnabled() and not w.none_button.isEnabled()
+    w.file_table.item(1, 0).setCheckState(ui.Qt.CheckState.Checked)
+    assert w.all_button.isEnabled() and w.none_button.isEnabled()
+    shot(w, "15_auswahl")
+    files[2].unlink()                                       # fehlendes Original wird nicht mitgewählt
+    w._update_files()
+    w.all_button.click()
+    assert len(w._chosen()) == 2 and w.next_button.text() == "2 Dateien pseudonymisieren"
+
+
+def test_drop_anywhere(window, tmp_path):
+    app, w = window
+    from PySide6.QtCore import QMimeData, QPointF, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+    from pseudo_app.project import ProjectStore
+    from test_files import make
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(make(tmp_path / "a.xlsx", [["Name"], ["Max Müller"]])))])
+    copy, left, none = ui.Qt.DropAction.CopyAction, ui.Qt.MouseButton.LeftButton, ui.Qt.KeyboardModifier.NoModifier
+    enter = lambda: QDragEnterEvent(QPoint(400, 300), copy, data, left, none)
+    event = enter()
+    event.ignore()
+    w.dragEnterEvent(event)
+    assert not event.isAccepted()                           # ohne Projekt: nichts annehmen
+    w.store = ProjectStore.create("Ablage", "geheim123")
+    w.show_files()
+    event = enter()
+    w.dragEnterEvent(event)
+    assert event.isAccepted()
+    w.dropEvent(QDropEvent(QPointF(400, 300), copy, data, left, none))
+    assert w.file_table.rowCount() == 1

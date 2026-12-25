@@ -16,8 +16,9 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from . import address, fakenames
+from . import address, details, fakenames
 from .address import Address
+from .details import Detail
 from .history import FileRecord
 from .lexicon import first_name_gender
 from .names import ParsedName, PhraseIndex, fold, parse_name
@@ -70,6 +71,9 @@ class Project:
     addresses: dict[int, Address] = field(default_factory=dict)
     next_address: int = 1
     ignored_addresses: list[str] = field(default_factory=list)      # bleiben auf Wunsch stehen
+    detail_modes: dict[str, str] = field(default_factory=dict)      # Geburtsdaten, Telefon, Versicherung
+    details: list[Detail] = field(default_factory=list)
+    ignored_details: list[str] = field(default_factory=list)
     last_output: str = ""
     source_dir: str = ""            # neue Dateien von hier erscheinen von selbst in der Liste
     target_dir: str = ""            # Kopien landen ohne Nachfrage hier
@@ -167,6 +171,7 @@ class Project:
                                               "Nachname": person.last}[m.group(1)]))
         full, single = self._fake_lookup()
         spans += full.spans(text, lambda pids: self.persons[pids[0]].display)
+        spans += details.restore_spans(self.details, text)
         spans += [s for s in address.restore_spans(self.addresses, text)
                   if not any(b < s[1] and s[0] < e for b, e, _ in spans)]
         taken = [(s, e) for s, e, _ in spans]
@@ -245,6 +250,7 @@ class ProjectStore:
         data = json.loads(plain)
         data["persons"] = {int(k): Person(**v) for k, v in data["persons"].items()}
         data["addresses"] = {int(k): Address(**v) for k, v in data.get("addresses", {}).items()}
+        data["details"] = [Detail(**d) for d in data.get("details", [])]
         data["files"] = {k: FileRecord(**v) for k, v in data.get("files", {}).items()}
         return cls(path, Project(**data), key, head)
 

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from openpyxl.utils import get_column_letter
 
-from . import address, docx, history, pdf, tables, word_convert, xlsx_rewrite
+from . import address, details, docx, history, pdf, tables, word_convert, xlsx_rewrite
 from .blocks import Block, Span
 from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, parse_name, split_people
 from .project import FIRST, FULL, LAST, STYLE_FAKE, Person, Project
@@ -203,6 +203,7 @@ class Scan:
         self.terms: list[str] = []              # medizinische Fachbegriffe, bleiben stehen
         self.extra: list[str] = []
         self.book = address.Book(project, address.KEEP)     # Adressen, füllt resolver()
+        self.details = details.DetailBook(project)          # Geburtsdaten, Telefon-, Versichertennummern
         self._scan_tables()
         self._table_counts = [(ref, ref.count) for ref in self.mentions.refs.values()]
         self.scan_documents()
@@ -318,32 +319,39 @@ class Scan:
                 project.ignored.append(key)
         resolver = Resolver(project, mentions)
         self.book = address.Book(resolver.project, project.address_mode)
-        if project.address_mode != address.KEEP:
-            self._learn_addresses()
+        self.details = details.DetailBook(resolver.project)
+        if project.address_mode != address.KEEP or self.details.on:
+            self._learn_other()
         return resolver
 
-    def _learn_addresses(self) -> None:
-        """Alle Adressen sammeln, auch aus Kommentaren, Kopfzeilen und Tabellenspalten."""
+    def _learn_other(self) -> None:
+        """Adressen und weitere Angaben sammeln, auch aus Kommentaren, Kopfzeilen und Tabellenspalten."""
+        def learn(text: str) -> None:
+            self.book.learn_text(text)
+            self.details.learn_text(text)
+
         for file in self.files:
             for table in file.tables:
                 for r in range(table.data_start, len(table.rows)):
                     row_address(table, r, self.book, learn=True)
+                    row_details(table, r, self.details, learn=True)
             if file.blocks is not None:
                 for text, _ in address.joined(file.blocks):
                     self.book.learn_text(text)
+                self.details.learn_blocks(file.blocks)
                 if file.is_pdf:
                     continue
                 # Absätze sind schon gelesen, hier nur noch Eigenschaften, Diagramme usw.
                 done = {b.text for b in file.blocks}
                 for _, text in docx.all_texts(file.data):
                     if text not in done:
-                        self.book.learn_text(text)
+                        learn(text)
             elif file.csv_format:
                 for _, text in _csv_texts(file.tables[0].rows):
-                    self.book.learn_text(text)
+                    learn(text)
             else:
                 for _, text in xlsx_rewrite.all_texts(file.data):
-                    self.book.learn_text(text)
+                    learn(text)
 
 
 # ---- Schreiben -----------------------------------------------------------
@@ -453,6 +461,34 @@ def row_address(table: Table, r: int, book: address.Book, learn: bool = False) -
     return out
 
 
+def row_details(table: Table, r: int, book: details.DetailBook, learn: bool = False) -> dict[tuple[int, int], str]:
+    """Geburtsdaten, Telefon- und Versichertennummern einer Tabellenzeile."""
+    out: dict[tuple[int, int], str] = {}
+    for c, value in enumerate(table.rows[r]):
+        kind = table.detail_cols.get(c)
+        if value is None or not book.on:
+            continue
+        if iso := tables.iso_date(value) if not isinstance(value, str) else "":
+            if kind == details.BIRTH or iso in book.births:         # echtes Datum in der Zelle
+                shown, key, kind = value.strftime("%d.%m.%Y"), iso, details.BIRTH
+            else:
+                continue
+        elif kind in (details.PHONE, details.INSURANCE):
+            shown = str(int(value)) if isinstance(value, float) and value.is_integer() else str(value).strip()
+            if sum(x.isdigit() for x in shown) < 4:
+                continue
+            key = details.normal(kind, shown)
+        elif kind == details.BIRTH and isinstance(value, str):
+            shown, key = value.strip(), details.normal(kind, value)
+        else:
+            continue
+        if learn:
+            book.learn(kind, shown, key)
+        elif new := book.replacement(kind, key):
+            out[(r, c)] = new
+    return out
+
+
 def _merge(first: list[Span], second: list[Span]) -> list[Span]:
     """`first` hat Vorrang ("Max-Müller-Straße 5" ist eine Adresse, keine Person)."""
     return first + [s for s in second if not any(s[0] < e and b < s[1] for b, e, _ in first)]
@@ -468,10 +504,10 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
             unclear.add(project.pseudonyms(pids))
         return project.pseudonyms(pids)
 
-    book = scan.book
+    book, more = scan.book, scan.details
 
     def text_fn(text: str) -> str:
-        spans = _merge(book.spans(text), index.spans(text, render))
+        spans = _merge(_merge(more.spans(text), book.spans(text)), index.spans(text, render))
         return apply_spans(text, spans) if spans else text
 
     cells: dict[int, list[CellHit]] = {}
@@ -486,7 +522,7 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
         relative = _out_name(file, text_fn)
         if file.blocks is not None:
             found = [h for h in hits.get(id(file), []) if h.ref and h.ref.pid is not None]
-            spans = _document_spans(file, found, project, index, render, book)
+            spans = _document_spans(file, found, project, index, render, scan)
             result.replaced = sum(map(len, spans.values()))
             result.person_ids = {h.ref.pid for h in found}
             rows, notes, persons = None, [], {h.ref.pid for h in found}
@@ -498,10 +534,10 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
                 texts = docx.all_texts(data)
         else:
             edits, value_map = _table_edits(file, cells.get(id(file), []), project, result)
-            if book.mode != address.KEEP:
+            if book.mode != address.KEEP or more.on:
                 for n, table in enumerate(file.tables):
                     for r in range(table.data_start, len(table.rows)):
-                        for cell, new in row_address(table, r, book).items():
+                        for cell, new in (row_address(table, r, book) | row_details(table, r, more)).items():
                             edits.setdefault(n, {}).setdefault(cell, new)
                             result.replaced += 1
             result.person_ids = {s.ref.pid for h in cells.get(id(file), []) for s in h.segments
@@ -509,7 +545,7 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
             data, rows, notes = _apply_tables(file, edits, text_fn, value_map)
             texts = _csv_texts(rows) if rows is not None else xlsx_rewrite.all_texts(data)
             persons = set(project.persons)
-        result.leaks, result.hints = check(texts, relative, project, persons, book)
+        result.leaks, result.hints = check(texts, relative, project, persons, scan)
         result.hints += notes
         result.hints += [f"Nicht eindeutig, wer gemeint ist: „{u}“" for u in sorted(unclear)]
         return data, rows, relative
@@ -520,7 +556,7 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
 def preview_bars(scan: Scan, project: Project, file: SourceFile, skip: set[int]) -> dict[int, list[pdf.Bar]]:
     """Balken je PDF-Seite, wie sie beim Speichern entstehen. `skip` = abgewählte Personen.
 
-    Abgewählte Adressen stehen in `scan.book.skipped`.
+    Abgewählte Adressen und andere Angaben stehen in `scan.book.skipped` und `scan.details.skipped`.
     """
     found = [h for f, h in scan.hits if f is file and h.ref and h.ref.pid is not None and h.ref.pid not in skip]
     index = project.real_index()
@@ -528,7 +564,7 @@ def preview_bars(scan: Scan, project: Project, file: SourceFile, skip: set[int])
     def render(pids: tuple[int, ...]) -> str:
         return project.pseudonyms(pids)
 
-    spans = _document_spans(file, found, project, index, render, scan.book)
+    spans = _document_spans(file, found, project, index, render, scan)
     if skip:                            # abgewählte Personen auch nicht über den Textabgleich
         names = {project.pseudonym(p) for p in skip}
         spans = {k: [s for s in v if s[2] not in names] for k, v in spans.items()}
@@ -557,8 +593,8 @@ def _table_edits(file: SourceFile, cell_hits: list[CellHit], project: Project, r
     return edits, value_map
 
 
-def _document_spans(file: SourceFile, found: list[Hit], project: Project, index, render, book: address.Book):
-    addresses = book.block_spans(file.blocks)
+def _document_spans(file: SourceFile, found: list[Hit], project: Project, index, render, scan: Scan):
+    addresses, more_spans = scan.book.block_spans(file.blocks), scan.details.block_spans(file.blocks)
     spans: dict[tuple[str, int], list[Span]] = {}
     for hit in found:
         person, kind = project.persons[hit.ref.pid], hit.kind
@@ -573,7 +609,8 @@ def _document_spans(file: SourceFile, found: list[Hit], project: Project, index,
         own = spans.get((block.part, block.index), [])
         more = [s for s in index.spans(block.text, render)
                 if not any(s[0] < e and b < s[1] for b, e, _ in own)]
-        both = _merge(addresses.get((block.part, block.index), []), own + more)
+        place = (block.part, block.index)
+        both = _merge(_merge(more_spans.get(place, []), addresses.get(place, [])), own + more)
         if both:
             spans[(block.part, block.index)] = both
     return spans
@@ -586,7 +623,7 @@ def _csv_texts(rows: list[list]):
 
 
 def check(texts, relative: Path, project: Project, persons: set[int],
-          book: address.Book | None = None) -> tuple[list[str], list[str]]:
+          scan: Scan | None = None) -> tuple[list[str], list[str]]:
     """Endkontrolle der fertigen Datei: Sind noch echte Namen darin?
 
     Liefert (volle Namen, einzelne Nachnamen der Personen `persons`).
@@ -606,9 +643,9 @@ def check(texts, relative: Path, project: Project, persons: set[int],
             continue
         for start, end, _, _ in index.find(text):
             leaks[f"{where}: „{text[start:end]}“"] = None
-        if book is not None:
-            for found in book.remaining(text):
-                hints[f"{where}: Adresse „{found}“ kommt noch vor."] = None
+        if scan is not None:
+            for found in [f"Adresse „{a}“" for a in scan.book.remaining(text)] + scan.details.remaining(text):
+                hints[f"{where}: {found} kommt noch vor."] = None
         rest = fakes.replace(text, lambda _: "")
         if parse_name(rest).key in ignored:
             continue

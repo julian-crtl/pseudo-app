@@ -106,7 +106,7 @@ def _table_lines(lines: list[_Line]) -> dict[int, tuple[str, str | None]]:
     i = 0
     while i < len(rows):
         kinds = [label(l) for l in rows[i]]
-        names = any(k in ("full", "first", "last") for k in kinds)
+        names = any(k in ("full", "first", "last", "birth") for k in kinds)
         end = i + 1
         if names and sum(k is not None for k in kinds) >= 2:            # Kopfzeile einer Liste
             starts = [l.rect.x0 - l.rect.height * 0.6 for l in rows[i]]

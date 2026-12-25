@@ -37,6 +37,9 @@ _ADDRESS = {**dict.fromkeys(("strasse", "strassehausnummer", "strassehausnr", "s
             **dict.fromkeys(("ort", "wohnort", "stadt"), "city"), **dict.fromkeys(("plzort", "plzundort", "plzwohnort"), "place"),
             **dict.fromkeys(("adresse", "anschrift", "wohnadresse", "wohnanschrift", "postanschrift", "privatadresse",
                              "privatanschrift"), "full")}
+_PHONE = re.compile(r"(?:tel|telefon|fon|mobil|mobiltelefon|mobilfunk|handy|fax|telefax|festnetz|rufnummer|durchwahl)"
+                    r"(?:nr|nummer|privat|dienstlich|mobil|festnetz)*")
+_INSURANCE = re.compile(r"(?:versicherten|(?:kranken|sozial|renten)?versicherungs|mitglieds|vers|kv|sv|rv)(?:nr|nummer)|kvnr|rvnr|svnr|vnr")
 _GENDER = {"geschlecht", "gender", "sex", "anrede"}
 _OTHER = re.compile(r"(?:geb|geburt|datum|adresse|strasse|ort|plz|telefon|tel|mail|email|betrag|"
                     r"nr|nummer|id|bemerkung|notiz|status|alter|preis|summe|land|stadt).*")
@@ -124,6 +127,7 @@ class Table:
     gender_col: int | None = None
     birth_col: int | None = None
     address_cols: dict[str, int] = field(default_factory=dict)      # Art -> Spalte
+    detail_cols: dict[int, str] = field(default_factory=dict)       # Spalte -> Art (Geburt, Telefon, Versicherung)
 
     @property
     def data_start(self) -> int:
@@ -154,6 +158,12 @@ class Table:
             values = [v for r in range(self.data_start, len(self.rows))
                       if (v := self.text(r, c)) and v.strip()]
             found = classify_header(title)
+            if found == "birth":
+                self.detail_cols[c] = "birth"
+            elif _PHONE.fullmatch(normalize_header(title)):
+                self.detail_cols[c] = "phone"
+            elif _INSURANCE.fullmatch(normalize_header(title)):
+                self.detail_cols[c] = "insurance"
             if kind := _ADDRESS.get(normalize_header(title)):
                 self.address_cols.setdefault(kind, c)
             if found == "gender" and self.gender_col is None:
@@ -222,11 +232,17 @@ def name_cells(texts: list[list[str]]) -> dict[tuple[int, int], tuple[str, str |
                     person = {}
                 person[kind] = (r, 1)
         mark(person)
+        for r, kind in enumerate(kinds_of(left)):
+            if kind == "birth" and len(texts[r]) > 1:
+                out[(r, 1)] = ("birth", None)
         return out
     kinds = kinds_of(texts[0])                                          # Liste
     for r, cells in enumerate(texts[1:], 1):
         mark({k: (r, c) for c, (k, text) in enumerate(zip(kinds, cells))
               if k in kinds_of_name and not is_placeholder(text)})
+        for c, kind in enumerate(kinds[:len(cells)]):
+            if kind == "birth" and any(x.isdigit() for x in cells[c]):
+                out[(r, c)] = ("birth", None)
     return out
 
 

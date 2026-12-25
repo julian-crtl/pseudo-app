@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton,
     QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
-from . import address, engine, history, pdf, theme
+from . import address, details, engine, history, pdf, theme
 from .project import STYLE_CODE, STYLE_FAKE, list_projects
 from .resolver import Question
 
@@ -148,13 +148,18 @@ class FolderButton(QPushButton):
         self._elide()
 
 
-def address_combo(current: str = address.KEEP) -> QComboBox:
+def mode_combo(example: str, current: str = address.KEEP) -> QComboBox:
+    """Stehen lassen, pseudonymisieren oder schwärzen."""
     box = QComboBox()
     box.addItem("Stehen lassen", address.KEEP)
-    box.addItem("Pseudonymisieren (Straße_001, Ort_001)", address.CODE)
+    box.addItem(f"Pseudonymisieren ({example})", address.CODE)
     box.addItem("Schwärzen", address.BLACK)
     box.setCurrentIndex(box.findData(current))
     return box
+
+
+def address_combo(current: str = address.KEEP) -> QComboBox:
+    return mode_combo("Straße_001, Ort_001", current)
 
 
 class NameRow(QWidget):
@@ -221,26 +226,23 @@ class OptionsDialog(Dialog):
     """Was soll in diesem Projekt wie ersetzt werden?"""
 
     def __init__(self, parent, project):
-        super().__init__(parent, "Optionen für dieses Projekt", 560)
+        super().__init__(parent, "Optionen für dieses Projekt", 600)
         self.style_box, self.address_box = style_combo(project.style), address_combo(project.address_mode)
-        self.note = label("", "info")
-        for caption, field in (("Namen ersetzen durch", self.style_box), ("Adressen in Dokumenten und Tabellen", self.address_box)):
-            title = label(caption, "strong")
-            title.setBuddy(field)
-            self.box.addWidget(title)
-            self.box.addWidget(field)
-        self.box.addWidget(self.note)
-        self.address_box.currentIndexChanged.connect(lambda _: self._explain())
-        self._explain()
+        self.detail_boxes = {kind: mode_combo(f"{details.PREFIX[kind]}_001", project.detail_modes.get(kind, details.KEEP))
+                             for kind in details.KINDS}
+        form = QFormLayout()
+        form.setSpacing(8)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for text, field in [("Namen ersetzen durch", self.style_box), ("Adressen", self.address_box)] + [
+                (details.TITLES[k], box) for k, box in self.detail_boxes.items()]:
+            caption = label(text, "strong", wrap=False)
+            caption.setMinimumHeight(42)
+            caption.setBuddy(field)
+            form.addRow(caption, field)
+        self.box.addLayout(form)
+        self.box.addWidget(label("Pseudonymisiert: Gleiche Angaben bekommen dasselbe Pseudonym und lassen sich wiederherstellen "
+                                 "(außer in PDFs). Geschwärzt: unwiderruflich entfernt, in Word und Excel steht dann █████.", "info"))
         self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Übernehmen", self.accept, True)))
-
-    def _explain(self) -> None:
-        self.note.setText({
-            address.KEEP: "Adressen bleiben lesbar. Zusammen mit anderen Angaben können sie eine Person erkennbar machen.",
-            address.CODE: "Dieselbe Adresse bekommt immer dasselbe Pseudonym und lässt sich später wiederherstellen. "
-                          "In PDFs steht das Pseudonym auf dem schwarzen Balken.",
-            address.BLACK: "Adressen werden unwiderruflich entfernt. In Word und Excel steht dann █████, in PDFs ein "
-                           "schwarzer Balken. Wiederherstellen ist nur über das Original möglich."}[self.address_box.currentData()])
 
 
 class NewProjectDialog(Dialog):
@@ -266,6 +268,7 @@ class NewProjectDialog(Dialog):
         self.box.addLayout(form)
         self.box.addWidget(label("Bewahre das Passwort sicher auf. Ohne Passwort lassen sich die echten Namen "
                                  "nicht wiederherstellen, auch nicht vom Entwickler.", "warn"))
+        self.box.addWidget(label("Geburtsdaten, Telefon- und Versichertennummern stellst du später unter „Optionen“ ein.", "small"))
         self.box.addWidget(self.error)
         self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Anlegen", self.check, True)))
 
