@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
-from . import address
+from . import address, metadata
 from .blocks import Block, Span
 from .tables import classify_header, name_cells
 
@@ -426,7 +426,7 @@ def _shrink_images(doc) -> None:
 
 
 def rewrite(data: bytes, blocks: list[Block], spans: dict[tuple[str, int], list[Span]], text_fn,
-            manual: dict[int, list[tuple]] | None = None) -> bytes:
+            manual: dict[int, list[tuple]] | None = None, strip: bool = False) -> bytes:
     """`manual`: vom Nutzer gezogene Balken, Seitennummer (ab 0) -> Rechtecke."""
     doc = pymupdf.open(stream=data, filetype="pdf")
     visible = page_bars(blocks, spans)
@@ -462,6 +462,8 @@ def rewrite(data: bytes, blocks: list[Block], spans: dict[tuple[str, int], list[
         doc.set_toc([[level, text_fn(title), page, dest] for level, title, page, dest in toc])
     doc.scrub(hidden_text=False, redactions=False, remove_links=False, clean_pages=False, reset_fields=False)
     doc.set_metadata({})
+    if strip:
+        metadata.clean_pdf(doc)
     catalog = doc.pdf_catalog()
     for key in ("StructTreeRoot", "MarkInfo", "PieceInfo", "Names/EmbeddedFiles"):
         if doc.xref_get_key(catalog, key)[0] != "null":     # Alternativtexte können Namen enthalten

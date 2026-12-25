@@ -8,6 +8,8 @@ from typing import Callable
 
 from lxml import etree
 
+from . import metadata
+
 _PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True)
 _BLANK_META = {"creator", "lastModifiedBy", "Manager", "Company", "HyperlinkBase"}
 _SKIP = re.compile(r"\[Content_Types\]\.xml|(?:xl|word)/(?:styles\.xml|theme/.*|fontTable\.xml)")
@@ -39,10 +41,10 @@ def scrub_attributes(el, text_fn: Callable[[str], str], exact: dict[str, str] | 
                 el.set(name, changed)
 
 
-def rewrite_package(src: bytes, handle: Callable[[str, object], None]) -> tuple[bytes, list[str]]:
+def rewrite_package(src: bytes, handle: Callable[[str, object], None], strip: bool = False) -> tuple[bytes, list[str]]:
     """Kopiert das Paket. `handle(teil, wurzel)` darf jeden XML-Teil verändern.
 
-    Metadaten und Vorschaubild werden für alle Formate hier bereinigt.
+    Autor, Firma und Vorschaubild werden immer entfernt, mit `strip` sämtliche Metadaten.
     Liefert (neue Datei, Hinweise auf nicht prüfbare Inhalte).
     """
     out, notes = io.BytesIO(), {}
@@ -71,6 +73,13 @@ def rewrite_package(src: bytes, handle: Callable[[str, object], None]) -> tuple[
                         for rel in list(root):
                             if "thumbnail" in rel.get("Type", ""):
                                 root.remove(rel)
+                    if strip:
+                        metadata.clean_part(part, root)
                     data = dump(root)
+            if strip:
+                info.date_time = (1980, 1, 1, 0, 0, 0)
+                info.extra = info.comment = b""
+                if "/media/" in part:
+                    data = metadata.clean_image(data)
             zout.writestr(info, data, zipfile.ZIP_DEFLATED)
     return out.getvalue(), list(notes)

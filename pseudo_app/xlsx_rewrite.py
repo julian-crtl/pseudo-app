@@ -148,7 +148,7 @@ def _clean_workbook(root) -> None:
 
 
 def rewrite(src: bytes, edits: CellEdits, text_fn: Callable[[str], str],
-            value_map: dict[str, str] | None = None) -> tuple[bytes, list[str]]:
+            value_map: dict[str, str] | None = None, strip: bool = False) -> tuple[bytes, list[str]]:
     """Liefert (neue Datei, Hinweise auf nicht prüfbare Inhalte)."""
     value_map = value_map or {}
     with zipfile.ZipFile(io.BytesIO(src)) as zf:
@@ -182,7 +182,7 @@ def rewrite(src: bytes, edits: CellEdits, text_fn: Callable[[str], str],
                 if local(el) == "author":
                     el.text = "Autor"
 
-    return rewrite_package(src, handle)
+    return rewrite_package(src, handle, strip)
 
 
 def all_texts(data: bytes):

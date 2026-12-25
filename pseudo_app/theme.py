@@ -146,6 +146,10 @@ QComboBox QAbstractItemView, QMenu {{ background: {RAISED}; border: 1px solid {E
 QMenu::item {{ padding: 9px 22px 9px 14px; border-radius: 4px; }}
 QMenu::item:selected {{ background: #3a424b; }}
 
+QCheckBox {{ spacing: 11px; padding: 6px 0; font-weight: 500; }}
+QCheckBox::indicator {{ width: 18px; height: 18px; border: 1.5px solid {MUTED}; border-radius: 4px; }}
+QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url("{_CHECK}"); }}
+QCheckBox:focus {{ color: {ACCENT}; }}
 QRadioButton {{ padding: 12px 14px; border: 1px solid {LINE}; border-radius: 6px; spacing: 12px; background: {PANEL}; }}
 QRadioButton:hover {{ border-color: {EDGE}; }}
 QRadioButton:checked, QRadioButton:focus {{ border-color: {ACCENT}; }}

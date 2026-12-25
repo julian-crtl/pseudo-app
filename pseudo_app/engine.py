@@ -416,7 +416,7 @@ def _export(files: list[SourceFile], folder: Path, subfolder: str, progress, con
 
 
 def _apply_tables(file: SourceFile, edits: dict[int, dict[tuple[int, int], str]], text_fn,
-                  value_map: dict[str, str]) -> tuple[bytes, list[list] | None, list[str]]:
+                  value_map: dict[str, str], strip: bool = False) -> tuple[bytes, list[list] | None, list[str]]:
     """edits: Tabellennummer -> {(Zeile, Spalte): Text}"""
     if file.csv_format:
         cells = edits.get(0, {})
@@ -425,7 +425,7 @@ def _apply_tables(file: SourceFile, edits: dict[int, dict[tuple[int, int], str]]
         return b"", rows, []
     named = {file.tables[i].name: {f"{get_column_letter(c + 1)}{r + 1}": t
                                    for (r, c), t in cells.items()} for i, cells in edits.items()}
-    data, notes = xlsx_rewrite.rewrite(file.data, named, text_fn, value_map)
+    data, notes = xlsx_rewrite.rewrite(file.data, named, text_fn, value_map, strip)
     return data, None, notes
 
 
@@ -527,10 +527,10 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
             result.person_ids = {h.ref.pid for h in found}
             rows, notes, persons = None, [], {h.ref.pid for h in found}
             if file.is_pdf:
-                data = pdf.rewrite(file.data, file.blocks, spans, text_fn, file.manual)
+                data = pdf.rewrite(file.data, file.blocks, spans, text_fn, file.manual, project.strip_metadata)
                 texts = pdf.all_texts(data, file.blocks, spans, file.manual)
             else:
-                data, notes = docx.rewrite(file.data, spans, text_fn)
+                data, notes = docx.rewrite(file.data, spans, text_fn, project.strip_metadata)
                 texts = docx.all_texts(data)
         else:
             edits, value_map = _table_edits(file, cells.get(id(file), []), project, result)
@@ -542,7 +542,7 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
                             result.replaced += 1
             result.person_ids = {s.ref.pid for h in cells.get(id(file), []) for s in h.segments
                                  if s.ref and s.ref.pid is not None}
-            data, rows, notes = _apply_tables(file, edits, text_fn, value_map)
+            data, rows, notes = _apply_tables(file, edits, text_fn, value_map, project.strip_metadata)
             texts = _csv_texts(rows) if rows is not None else xlsx_rewrite.all_texts(data)
             persons = set(project.persons)
         result.leaks, result.hints = check(texts, relative, project, persons, scan)

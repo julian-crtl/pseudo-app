@@ -40,6 +40,8 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
 - Dieselbe Auswahl gibt es einzeln für Geburtsdaten (mit „geb.“, „Geburtsdatum“ o. Ä. oder als Tabellenspalte),
   Telefonnummern und Versichertennummern (Krankenversichertennummern auch ohne Beschriftung, per Prüfziffer).
   In Excel wird aus einem wiederhergestellten Geburtsdatum Text statt eines Datumswerts.
+- Autor, „zuletzt gespeichert von“ und Firma werden immer entfernt. Unter „Optionen“ lassen sich sämtliche Metadaten
+  entfernen: Titel, Schlagwörter, Zeiten, eigene Eigenschaften, Bearbeitungsspuren und Fotodaten (EXIF).
 - Medizinische Fachbegriffe („Clexane“, „Morbus Crohn“, „Weber nicht lateralisiert“) werden nicht als Name
   vorgeschlagen, sondern auf der Seite „Vorschläge prüfen“ gesammelt angezeigt. Die Wortliste stammt aus Wikidata (CC0)
   und lässt sich mit `werkzeug_medizin.py` neu bauen.

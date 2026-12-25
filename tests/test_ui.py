@@ -329,11 +329,13 @@ def test_address_option(window, tmp_path, monkeypatch):
         assert d.detail_boxes["phone"].findData("year") == -1       # gibt es nur beim Geburtsdatum
         d.detail_boxes["birth"].setCurrentIndex(d.detail_boxes["birth"].findData(address.BLACK))
         assert d.sizeHint().height() < 540          # passt auf kleine Laptops
+        d.meta_box.setChecked(True)
         shot(d, "12_optionen")
         d.accept()
 
     QTimer.singleShot(50, choose)
     w.edit_options()
+    assert w.store.project.strip_metadata and "Metadaten" in w.option_button.toolTip()
     assert w.store.project.address_mode == address.CODE and w.option_label.text() == "Ersetzt Namen + 2 weitere Angaben"
     w.analyze()
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "suggestions")

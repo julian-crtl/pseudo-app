@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton,
     QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
@@ -243,6 +243,11 @@ class OptionsDialog(Dialog):
             caption.setBuddy(field)
             form.addRow(caption, field)
         self.box.addLayout(form)
+        self.meta_box = QCheckBox("Metadaten vollständig entfernen")
+        self.meta_box.setChecked(project.strip_metadata)
+        self.meta_box.setToolTip("Titel, Schlagwörter, Erstell- und Bearbeitungszeiten, eigene Eigenschaften,\n"
+                                 "Aufnahmeort und -datum eingefügter Fotos. Autor und Firma werden immer entfernt.")
+        self.box.addWidget(self.meta_box)
         self.box.addWidget(label("Pseudonymisiert: Gleiche Angaben bekommen dasselbe Pseudonym und lassen sich wiederherstellen "
                                  "(außer in PDFs). Geschwärzt oder nur das Jahr: nicht wiederherstellbar.", "info"))
         self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Übernehmen", self.accept, True)))

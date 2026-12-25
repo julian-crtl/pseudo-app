@@ -103,7 +103,7 @@ def _apply(nodes: list, spans: list[Span]) -> None:
 
 
 def rewrite(src: bytes, spans: dict[tuple[str, int], list[Span]],
-            text_fn: Callable[[str], str]) -> tuple[bytes, list[str]]:
+            text_fn: Callable[[str], str], strip: bool = False) -> tuple[bytes, list[str]]:
     def handle(part: str, root) -> None:
         if _TEXT_PARTS.fullmatch(part):
             for i, (_, nodes) in enumerate(_units(root)):
@@ -125,7 +125,7 @@ def rewrite(src: bytes, spans: dict[tuple[str, int], list[Span]],
                 elif short == "initials":
                     el.set(name, "A")
 
-    return rewrite_package(src, handle)
+    return rewrite_package(src, handle, strip)
 
 
 _PLACES = (("word/header", "Kopfzeile"), ("word/footer", "Fußzeile"), ("word/footnotes", "Fußnote"),

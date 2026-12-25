@@ -410,13 +410,15 @@ class MainWindow(QMainWindow):
             details.TITLES[k] for k in details.KINDS if project.detail_modes.get(k, details.KEEP) != details.KEEP]
         self.option_label.setText("Ersetzt nur Namen" if len(chosen) == 1 else f"Ersetzt Namen + {len(chosen) - 1} weitere Angaben"
                                   if len(chosen) > 2 else f"Ersetzt Namen + {chosen[1]}")
-        self.option_button.setToolTip("Ersetzt werden: " + ", ".join(chosen))
+        self.option_button.setToolTip("Ersetzt werden: " + ", ".join(chosen) + (
+            "\nMetadaten werden vollständig entfernt" if project.strip_metadata else ""))
 
     def edit_options(self) -> None:
         dialog = OptionsDialog(self, self.store.project)
         if dialog.exec():
             self.store.project.style = dialog.style_box.currentData()
             self.store.project.address_mode = dialog.address_box.currentData()
+            self.store.project.strip_metadata = dialog.meta_box.isChecked()
             self.store.project.detail_modes = {k: box.currentData() for k, box in dialog.detail_boxes.items()}
             self._save_list()
             self._show_options()
