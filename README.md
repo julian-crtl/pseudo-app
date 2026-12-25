@@ -3,6 +3,14 @@
 Windows-App, die Personennamen in Tabellen und Dokumenten durch Pseudonyme ersetzt – vollständig offline.
 Formate: `.xlsx`, `.xls`, `.csv`, `.docx`, `.doc` (benötigt installiertes Word) und `.pdf` (auch Scans).
 
+## Herunterladen und aktualisieren
+[**Neueste Version für Windows herunterladen**](https://github.com/julian-crtl/pseudo-app/releases/latest/download/Pseudonymisierer-Setup.exe)
+(rund 660 MB, kein GitHub-Konto nötig)
+
+Zum Aktualisieren die App schließen und die neue Datei über die alte installieren. Die App ist nicht signiert: Falls Windows
+warnt, auf „Weitere Informationen“ und dann „Trotzdem ausführen“ klicken. Die App sucht nicht selbst nach Updates, weil sie
+nie ins Internet geht.
+
 ## Ablauf in der App
 Projekt anlegen oder öffnen → Dateien/Ordner hineinziehen → Spalten prüfen (Tabellen) → Vorschläge
 prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten ansehen → Kopien speichern. Mit „Echte Namen wiederherstellen“ geht es zurück.
@@ -52,7 +60,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 Die Windows-Installationsdatei baut GitHub Actions (`.github/workflows/windows.yml`); sie liegt
 danach im Repository unter „Releases“.
 
-## Lizenzhinweis
-Für PDFs wird PyMuPDF verwendet (AGPL-3.0). Für die private Nutzung ist das unproblematisch. Soll die App
-weitergegeben oder verkauft werden, muss der Quellcode mitgegeben oder eine kommerzielle Lizenz gekauft werden.
-Die Schrift IBM Plex steht unter der SIL Open Font License (`pseudo_app/daten/schriften/LICENSE.txt`).
+## Lizenz
+Der Code steht unter der AGPL-3.0 (siehe `LICENSE`), passend zur verwendeten PDF-Bibliothek PyMuPDF (AGPL-3.0).
+Die Schrift IBM Plex steht unter der SIL Open Font License (`pseudo_app/daten/schriften/LICENSE.txt`), die Fachwortliste
+stammt aus Wikidata (CC0).
+
+Die App hilft beim Pseudonymisieren, findet aber nicht garantiert alle Angaben. Ergebnisse vor dem Weitergeben immer prüfen.

@@ -44,7 +44,7 @@ jobs:
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer-Bau fehlgeschlagen" }
       # Als Release statt "Artifact": die Datei ist wegen des Sprachmodells mehrere hundert MB groß.
-      - name: Installationsdatei veröffentlichen (nur im privaten Repository sichtbar)
+      - name: Installationsdatei veröffentlichen
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
