@@ -12,13 +12,13 @@ from PySide6.QtWidgets import (
     QListWidget, QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QStackedWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import __version__, engine, history, pdf, theme
-from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, list_projects
+from . import __version__, address, engine, history, pdf, theme
+from .project import FIRST, FULL, LAST, STYLE_CODE, ProjectStore, WrongPassword, data_dir, list_projects
 from .resolver import Resolver, german_date
 from .tables import NONE
 from .widgets import (
-    DropArea, FileImage, FolderButton, NameRow, NewProjectDialog, PageView, PasswordDialog, QuestionDialog, RestoreDialog,
-    add_row, ask, button, check_item, label, make_table, row, style_combo, tool)
+    DropArea, FileImage, FolderButton, NameRow, NewProjectDialog, OptionsDialog, PageView, PasswordDialog, QuestionDialog, RestoreDialog,
+    add_row, ask, button, check_item, label, make_table, row, tool)
 
 APP_NAME = "Pseudonymisierer"
 PAGES = ["start", "files", "columns", "suggestions", "review", "preview", "result"]
@@ -119,7 +119,7 @@ class MainWindow(QMainWindow):
         self.sidebar.setFixedWidth(196 if narrow else 224)
         self.details.setFixedWidth(274 if narrow else 312)
         self.bar_side.setFixedWidth(274 if narrow else 312)
-        self.style_label.setVisible(not narrow)
+        self.option_label.setVisible(not narrow)
         self.waiting.setVisible(not narrow)
         for column in (3, 4):               # steht auch im Detailbereich
             self.file_table.setColumnHidden(column, narrow)
@@ -267,6 +267,8 @@ class MainWindow(QMainWindow):
         if dialog.exec():
             self.store = ProjectStore.create(dialog.name.text().strip(), dialog.pw1.text(),
                                              dialog.style_box.currentData())
+            self.store.project.address_mode = dialog.address_box.currentData()
+            self._save_list()
             self.show_files()
 
     def open_project(self, path: Path, name: str) -> None:
@@ -325,16 +327,13 @@ class MainWindow(QMainWindow):
         holder.setContentsMargins(28, 0, 28, 0)
         holder.addWidget(self.drop)
         page.body.addLayout(holder, 1)
-        self.style_box = style_combo()
-        self.style_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.style_box.setMinimumContentsLength(17)
-        self.style_box.setToolTip("Wie sollen die Pseudonyme aussehen?")
-        self.style_label = label("Pseudonyme", "info", wrap=False)
+        self.option_button = button("Optionen", self.edit_options)
+        self.option_label = label("", "info", wrap=False)
         self.waiting = label("", "info")
         self.next_button = button("", self.analyze, True)
         page.foot.addWidget(self.waiting, 1)
         page.foot.addStretch()
-        page.footer(self.style_label, self.style_box, self.next_button)
+        page.footer(self.option_label, self.option_button, self.next_button)
 
         both = QWidget()
         both.setObjectName("page")
@@ -372,13 +371,29 @@ class MainWindow(QMainWindow):
 
     def show_files(self) -> None:
         self.files_title.setText(self.store.project.name)
-        self.style_box.setCurrentIndex(self.style_box.findData(self.store.project.style))
+        self._show_options()
         self._update_files()
         if self.file_table.rowCount() and not self._selected():
             self.file_table.selectRow(0)
         self._show_folders()
         self._go("files")
         self.refresh_files()
+
+    def _show_options(self) -> None:
+        project = self.store.project
+        names = "Nummern" if project.style == STYLE_CODE else "Ersatznamen"
+        text = {address.KEEP: "Adressen bleiben", address.CODE: "Adressen ersetzen",
+                address.BLACK: "Adressen schwärzen"}[project.address_mode]
+        self.option_label.setText(f"{names}, {text}")
+        self.option_button.setToolTip(f"{names}, {text}")
+
+    def edit_options(self) -> None:
+        dialog = OptionsDialog(self, self.store.project)
+        if dialog.exec():
+            self.store.project.style = dialog.style_box.currentData()
+            self.store.project.address_mode = dialog.address_box.currentData()
+            self._save_list()
+            self._show_options()
 
     # ---- Quell- und Zielordner
     def _show_folders(self, problem: str = "") -> None:
@@ -907,13 +922,13 @@ class MainWindow(QMainWindow):
 
     def show_review(self) -> None:
         project = self.resolver.project
-        project.style = self.style_box.currentData()
         spellings: dict[int, dict[str, None]] = {}
         refs = [s.ref for hit in self.scan.cells for s in hit.segments] + [h.ref for _, h in self.scan.hits]
         for ref in refs:
             if ref is not None and ref.pid is not None:
                 spellings.setdefault(ref.pid, {})[ref.raw] = None
-        self.review.setRowCount(len(spellings))
+        book = self.scan.book
+        self.review.setRowCount(len(spellings) + len(book.counts))
         for r, (pid, raws) in enumerate(sorted(spellings.items())):
             # Schon bekannte Personen sind in früheren Dateien ersetzt worden: nicht mehr abwählbar
             self.review.setItem(r, 0, check_item(True, pid, enabled=pid not in self.store.project.persons))
@@ -929,14 +944,37 @@ class MainWindow(QMainWindow):
                     item.setForeground(QColor(theme.ACCENT))
                     item.setFont(theme.mono())
                 self.review.setItem(r, c, item)
+        for r, number in enumerate(sorted(book.counts), len(spellings)):
+            entry = book.entries[number]
+            # Frühere Adressen darf man abwählen: gilt dann nur für die neuen Kopien
+            self.review.setItem(r, 0, check_item(number not in book.skipped, f"adresse:{number}"))
+            new = "geschwärzt" if book.mode == address.BLACK else \
+                ", ".join(book.render(entry, kind) for kind, part in (("Straße", entry.street), ("Ort", entry.place)) if part)
+            for c, text in enumerate((entry.display, "Adresse", new), 1):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                if c == 2:
+                    item.setForeground(QColor(theme.MUTED))
+                elif c == 3 and book.mode == address.CODE:
+                    item.setForeground(QColor(theme.ACCENT))
+                    item.setFont(theme.mono())
+                self.review.setItem(r, c, item)
         self.review_next.setText("Weiter zu den PDF-Seiten" if self._pdf_pages() else self._save_text())
-        self.review_info.setText(f"{len(spellings)} Personen gefunden. Entferne das Häkchen, falls etwas kein "
-                                 "Name ist, zum Beispiel „Zwischensumme“.")
+        found = "1 Person" if len(spellings) == 1 else f"{len(spellings)} Personen"
+        if book.counts:
+            found += " und 1 Adresse" if len(book.counts) == 1 else f" und {len(book.counts)} Adressen"
+        found += " gefunden. "
+        self.review_info.setText(found + (
+            "Entferne das Häkchen, wenn etwas stehen bleiben soll, zum Beispiel die Adresse der eigenen Praxis."
+            if book.counts else "Entferne das Häkchen, falls etwas kein Name ist, zum Beispiel „Zwischensumme“."))
         self._go("review")
 
     def _unchecked(self) -> set[int]:
-        return {self.review.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in range(self.review.rowCount())
-                if self.review.item(r, 0).checkState() != Qt.CheckState.Checked}
+        """Abgewählte Personen; abgewählte Adressen gehen gleich ans Adressbuch."""
+        off = [self.review.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in range(self.review.rowCount())
+               if self.review.item(r, 0).checkState() != Qt.CheckState.Checked]
+        self.scan.book.finish({int(x.split(":")[1]) for x in off if isinstance(x, str)})
+        return {x for x in off if isinstance(x, int)}
 
     def review_done(self) -> None:
         if self._pdf_pages():
@@ -1036,6 +1074,11 @@ class MainWindow(QMainWindow):
                              for f in self.files if f.is_pdf}
         self.names_by_label = {project.pseudonym(p.id, kind): p.display
                                for p in project.persons.values() for kind in (FIRST, LAST, FULL)}
+        book = self.scan.book
+        if book.mode == address.CODE:
+            for entry in book.entries.values():
+                self.names_by_label |= {book.render(entry, "Straße"): entry.street, book.render(entry, "Ort"): entry.place}
+        self.names_by_label[address.BAR] = "Adressen"
         self.save_button.setText(self._save_text())
         self._go("preview")
         QApplication.processEvents()            # erst jetzt steht die Breite der Arbeitsfläche fest
@@ -1066,7 +1109,8 @@ class MainWindow(QMainWindow):
         self.bar_list.clear()
         for text, count in Counter(t for _, t, _ in view.bars if t).items():
             note = "einmal auf dieser Seite" if count == 1 else f"{count}-mal auf dieser Seite"
-            add_row(self.bar_list, NameRow(self.names_by_label.get(text, text), text, note), text)
+            code = "geschwärzt" if text == address.BAR else text
+            add_row(self.bar_list, NameRow(self.names_by_label.get(text, text), code, note), text)
         for i in range(len(view.manual)):
             title = "Eigener Balken" if len(view.manual) == 1 else f"Eigener Balken {i + 1}"
             add_row(self.bar_list, NameRow(title, "", action=("Entfernen", lambda i=i: view.remove(i))), i)
@@ -1193,8 +1237,9 @@ class MainWindow(QMainWindow):
         self.result_tree.setColumnWidth(0, 360)
         self.result_title.setText("Fertig" if not problems else "Fertig, bitte Hinweise ansehen")
         saved = f"Gespeichert in {folder}. " if folder else ""
-        self.result_info.setText(saved + "Sieh die Kopien vor dem Weitergeben kurz an. Ersetzt werden nur Namen. "
-                                 "Geburtsdatum, Geschlecht, Adressen usw. bleiben stehen."
+        self.result_info.setText(saved + "Sieh die Kopien vor dem Weitergeben kurz an. Ersetzt werden nur Namen" + (
+                                 " und Adressen. " if self.store.project.address_mode != address.KEEP else ". ") + ""
+                                 "Geburtsdatum, Geschlecht, Diagnosen usw. bleiben stehen."
                                  if not self.restoring else "Diese Dateien enthalten wieder echte Namen.")
         self._go("result")
 

@@ -30,6 +30,13 @@ _ROLE = re.compile(
     r"geschaeftsfuehrer|kontaktperson|versicherte|proband|empfaenger|auftraggeber|bearbeiter)"
     r"(?:e|er|in|innen|n|en|r)*")
 _BIRTH = re.compile(r"geb(?:urts)?(?:datum|tag|dat|tage)?|geboren(?:am)?|dob|birthday|dateofbirth")
+# Adressspalten: Titel -> Art
+_ADDRESS = {**dict.fromkeys(("strasse", "strassehausnummer", "strassehausnr", "strassenr", "strasseundhausnummer",
+                             "strasseundnr", "strassenname"), "street"),
+            **dict.fromkeys(("hausnummer", "hausnr", "hnr"), "house"), **dict.fromkeys(("plz", "postleitzahl"), "plz"),
+            **dict.fromkeys(("ort", "wohnort", "stadt"), "city"), **dict.fromkeys(("plzort", "plzundort", "plzwohnort"), "place"),
+            **dict.fromkeys(("adresse", "anschrift", "wohnadresse", "wohnanschrift", "postanschrift", "privatadresse",
+                             "privatanschrift"), "full")}
 _GENDER = {"geschlecht", "gender", "sex", "anrede"}
 _OTHER = re.compile(r"(?:geb|geburt|datum|adresse|strasse|ort|plz|telefon|tel|mail|email|betrag|"
                     r"nr|nummer|id|bemerkung|notiz|status|alter|preis|summe|land|stadt).*")
@@ -116,6 +123,7 @@ class Table:
     columns: list[Column] = field(default_factory=list)
     gender_col: int | None = None
     birth_col: int | None = None
+    address_cols: dict[str, int] = field(default_factory=dict)      # Art -> Spalte
 
     @property
     def data_start(self) -> int:
@@ -146,6 +154,8 @@ class Table:
             values = [v for r in range(self.data_start, len(self.rows))
                       if (v := self.text(r, c)) and v.strip()]
             found = classify_header(title)
+            if kind := _ADDRESS.get(normalize_header(title)):
+                self.address_cols.setdefault(kind, c)
             if found == "gender" and self.gender_col is None:
                 self.gender_col = c
             if found == "birth" and self.birth_col is None:
@@ -167,6 +177,8 @@ class Table:
                 col.sure = False
                 col.note = "Inhalt sieht nach Namen aus – bitte prüfen"
             self.columns.append(col)
+        if not {"street", "plz", "place"} & self.address_cols.keys():
+            self.address_cols.pop("city", None)     # "Ort" allein kann auch ein Filialort sein
         # Üblich im Deutschen: "Name" neben "Vorname" meint den Nachnamen.
         kinds = {c.kind for c in self.columns}
         if FIRST in kinds and LAST not in kinds:

@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
+from . import address
 from .blocks import Block, Span
 from .tables import classify_header, name_cells
 
@@ -388,8 +389,10 @@ def _label(page, bar: pymupdf.Rect, text: str, angle: int) -> None:
     upright = angle in (90, 270)
     width, height = (bar.height, bar.width) if upright else (bar.width, bar.height)
     options = [text]
-    if m := re.fullmatch(r"(?:Person|Vorname|Nachname)_(\d+)", text):
-        options.append(f"P_{m.group(1)}")
+    if text.startswith(address.BAR[0]):
+        return                                  # geschwärzt ohne Pseudonym
+    if m := re.fullmatch(r"([^\W\d_])[^\W\d_]*_(\d+)", text):
+        options.append(f"{m.group(1)}_{m.group(2)}")
     elif " " in text:
         options.append(text.split()[-1])
     font = pymupdf.Font("helv")

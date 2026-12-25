@@ -16,7 +16,8 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from . import fakenames
+from . import address, fakenames
+from .address import Address
 from .history import FileRecord
 from .lexicon import first_name_gender
 from .names import ParsedName, PhraseIndex, fold, parse_name
@@ -65,6 +66,10 @@ class Project:
     column_rules: dict[str, str] = field(default_factory=dict)  # gemerkte Spaltenentscheidungen
     decisions: dict[str, list[int]] = field(default_factory=dict)   # Schlüssel -> [gewählt, Alternativen]
     files: dict[str, FileRecord] = field(default_factory=dict)      # Dateiliste mit Stand
+    address_mode: str = "keep"      # Adressen: "keep" stehen lassen, "code" ersetzen, "black" schwärzen
+    addresses: dict[int, Address] = field(default_factory=dict)
+    next_address: int = 1
+    ignored_addresses: list[str] = field(default_factory=list)      # bleiben auf Wunsch stehen
     last_output: str = ""
     source_dir: str = ""            # neue Dateien von hier erscheinen von selbst in der Liste
     target_dir: str = ""            # Kopien landen ohne Nachfrage hier
@@ -162,6 +167,8 @@ class Project:
                                               "Nachname": person.last}[m.group(1)]))
         full, single = self._fake_lookup()
         spans += full.spans(text, lambda pids: self.persons[pids[0]].display)
+        spans += [s for s in address.restore_spans(self.addresses, text)
+                  if not any(b < s[1] and s[0] < e for b, e, _ in spans)]
         taken = [(s, e) for s, e, _ in spans]
         for m in _FAKE_WORD.finditer(text):         # "Frau Winterfeld"
             word, tail = fold(m.group()), ""
@@ -237,6 +244,7 @@ class ProjectStore:
             raise WrongPassword from None
         data = json.loads(plain)
         data["persons"] = {int(k): Person(**v) for k, v in data["persons"].items()}
+        data["addresses"] = {int(k): Address(**v) for k, v in data.get("addresses", {}).items()}
         data["files"] = {k: FileRecord(**v) for k, v in data.get("files", {}).items()}
         return cls(path, Project(**data), key, head)
 

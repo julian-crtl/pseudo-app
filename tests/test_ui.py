@@ -310,3 +310,38 @@ def test_medical_terms_are_shown(window):
     w.resize(1000, 560)
     app.processEvents()
     assert w.extra_name.isVisible() and w.extra_name.mapTo(w, w.extra_name.rect().bottomLeft()).y() < 560
+
+
+def test_address_option(window, tmp_path, monkeypatch):
+    app, w = window
+    from pseudo_app import address
+    from pseudo_app.project import ProjectStore
+    w.store = ProjectStore.create("Adressen", "geheim123")
+    w.show_files()
+    w.add_paths([TESTDATEN / "07_rechnung.pdf"])
+
+    def choose():
+        d = QApplication.activeModalWidget()
+        d.address_box.setCurrentIndex(d.address_box.findData(address.CODE))
+        shot(d, "12_optionen")
+        d.accept()
+
+    QTimer.singleShot(50, choose)
+    w.edit_options()
+    assert w.store.project.address_mode == address.CODE and "ersetzen" in w.option_label.text()
+    w.analyze()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "suggestions")
+    w.suggestions_done()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "review")
+    last = w.review.rowCount() - 1
+    assert w.review.item(last, 1).text() == "Schäferstraße 12, 61348 Bad Homburg"
+    assert w.review.item(last, 3).text() == "Straße_001, Ort_001"
+    shot(w, "13_adressen")
+    w.review_done()
+    labels = {t for _, t, _ in w.page_view.bars}
+    assert {"Straße_001", "Ort_001"} <= labels
+    shot(w, "14_adressen_pdf")
+    w._go("review")
+    w.review.item(last, 0).setCheckState(ui.Qt.CheckState.Unchecked)
+    w.review_done()
+    assert not {"Straße_001", "Ort_001"} & {t for _, t, _ in w.page_view.bars}

@@ -13,7 +13,7 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
   verschlüsselt in der Projektdatei.
 - Die Zuordnung liegt verschlüsselt unter `%LOCALAPPDATA%\Pseudonymisierer` (mit `.bak`-Kopie des
   vorherigen Stands). **Dieser Ordner sollte gesichert werden; ohne Passwort ist er wertlos.**
-- Ersetzt werden nur Namen. Geburtsdatum, Geschlecht usw. bleiben stehen und können Personen
+- Ersetzt werden Namen und auf Wunsch Adressen. Geburtsdatum, Geschlecht usw. bleiben stehen und können Personen
   weiterhin erkennbar machen.
 - Pro Projekt lassen sich ein Quell- und ein Zielordner festlegen. Neue Dateien im Quellordner erscheinen von selbst
   in der Liste, Kopien landen ohne Nachfrage im Zielordner. Eine Kopie wird nur ersetzt, wenn sie seit dem letzten
@@ -24,6 +24,9 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
   sind gelöscht, geschwärzte PDFs lassen sich daher nicht zurückübersetzen.
 - Scans liest die App per Texterkennung. Handschrift, Unterschriften und Stempel erkennt sie nicht: dafür kann man
   in der Vorschau selbst Balken ziehen, verschieben, in der Größe ändern und löschen.
+- Unter „Optionen“ lässt sich je Projekt wählen, was mit Adressen geschieht: stehen lassen, pseudonymisieren
+  („Straße_001“, „Ort_001“, wiederherstellbar) oder schwärzen (nicht wiederherstellbar). Erkannt werden Straße mit
+  Hausnummer und Postleitzahl mit Ort, nicht aber ein Ortsname allein („wohnt in Fulda“).
 - Medizinische Fachbegriffe („Clexane“, „Morbus Crohn“, „Weber nicht lateralisiert“) werden nicht als Name
   vorgeschlagen, sondern auf der Seite „Vorschläge prüfen“ gesammelt angezeigt. Die Wortliste stammt aus Wikidata (CC0)
   und lässt sich mit `werkzeug_medizin.py` neu bauen.

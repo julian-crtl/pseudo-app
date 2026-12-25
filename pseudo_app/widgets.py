@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton,
     QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
-from . import engine, history, pdf, theme
+from . import address, engine, history, pdf, theme
 from .project import STYLE_CODE, STYLE_FAKE, list_projects
 from .resolver import Question
 
@@ -148,6 +148,15 @@ class FolderButton(QPushButton):
         self._elide()
 
 
+def address_combo(current: str = address.KEEP) -> QComboBox:
+    box = QComboBox()
+    box.addItem("Stehen lassen", address.KEEP)
+    box.addItem("Pseudonymisieren (Straße_001, Ort_001)", address.CODE)
+    box.addItem("Schwärzen", address.BLACK)
+    box.setCurrentIndex(box.findData(current))
+    return box
+
+
 class NameRow(QWidget):
     """Zeile „Name … Pseudonym“, optional mit zweiter Zeile und Knopf."""
 
@@ -208,6 +217,32 @@ class PasswordDialog(Dialog):
         self.edit.setFocus()
 
 
+class OptionsDialog(Dialog):
+    """Was soll in diesem Projekt wie ersetzt werden?"""
+
+    def __init__(self, parent, project):
+        super().__init__(parent, "Optionen für dieses Projekt", 560)
+        self.style_box, self.address_box = style_combo(project.style), address_combo(project.address_mode)
+        self.note = label("", "info")
+        for caption, field in (("Namen ersetzen durch", self.style_box), ("Adressen in Dokumenten und Tabellen", self.address_box)):
+            title = label(caption, "strong")
+            title.setBuddy(field)
+            self.box.addWidget(title)
+            self.box.addWidget(field)
+        self.box.addWidget(self.note)
+        self.address_box.currentIndexChanged.connect(lambda _: self._explain())
+        self._explain()
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Übernehmen", self.accept, True)))
+
+    def _explain(self) -> None:
+        self.note.setText({
+            address.KEEP: "Adressen bleiben lesbar. Zusammen mit anderen Angaben können sie eine Person erkennbar machen.",
+            address.CODE: "Dieselbe Adresse bekommt immer dasselbe Pseudonym und lässt sich später wiederherstellen. "
+                          "In PDFs steht das Pseudonym auf dem schwarzen Balken.",
+            address.BLACK: "Adressen werden unwiderruflich entfernt. In Word und Excel steht dann █████, in PDFs ein "
+                           "schwarzer Balken. Wiederherstellen ist nur über das Original möglich."}[self.address_box.currentData()])
+
+
 class NewProjectDialog(Dialog):
     def __init__(self, parent):
         super().__init__(parent, "Neues Projekt", 540)
@@ -215,13 +250,15 @@ class NewProjectDialog(Dialog):
         self.pw1 = QLineEdit(echoMode=QLineEdit.EchoMode.Password, placeholderText="mindestens 8 Zeichen")
         self.pw2 = QLineEdit(echoMode=QLineEdit.EchoMode.Password)
         self.style_box = style_combo()
+        self.address_box = address_combo()
         self.error = label("", "warntext")
         self.error.hide()
         form = QFormLayout()
         form.setSpacing(12)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for text, field in (("Projektname", self.name), ("Passwort", self.pw1),
-                            ("Passwort wiederholen", self.pw2), ("Pseudonyme", self.style_box)):
+                            ("Passwort wiederholen", self.pw2), ("Pseudonyme", self.style_box),
+                            ("Adressen", self.address_box)):
             caption = label(text, wrap=False)
             caption.setMinimumHeight(42)
             caption.setBuddy(field)
@@ -499,7 +536,7 @@ class PageView(QWidget):
             font = painter.font()
             font.setPixelSize(max(5, int(min(high * 0.72, 1.7 * wide / max(len(text), 1)))))
             painter.setFont(font)
-            painter.setPen(QColor("white"))
+            painter.setPen(QColor("white" if text != address.BAR else "black"))
             painter.drawText(QRectF(-wide / 2, -high / 2, wide, high), Qt.AlignmentFlag.AlignCenter, text)
             painter.restore()
             if self.highlight and text == self.highlight:
