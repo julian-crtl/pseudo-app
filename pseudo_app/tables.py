@@ -12,10 +12,12 @@ import openpyxl
 import xlrd
 from openpyxl.utils import get_column_letter
 
+from . import nameorder
 from .names import fold, is_placeholder, words
 from .project import FIRST, FULL, LAST
 
 NONE = "none"
+SWAPPED = "swapped"         # ganzer Name, Nachname steht ohne Komma vorn: "Müller Max"
 TABLE_SUFFIXES = {".xlsx", ".xls", ".csv"}
 
 _FULL = {"name", "namen", "vollername", "vollstaendigername", "vorundnachname", "vorundzuname",
@@ -114,6 +116,8 @@ class Column:
     sure: bool
     examples: list[str]
     note: str = ""
+    ordered: bool = False   # Reihenfolge ist durch die Namen der Spalte belegt
+    mixed: bool = False     # Reihenfolge von Vor- und Nachname wechselt innerhalb der Spalte
 
 
 @dataclass
@@ -186,6 +190,10 @@ class Table:
             elif found is None and looks_like_names(values):
                 col.sure = False
                 col.note = "Inhalt sieht nach Namen aus – bitte prüfen"
+            if col.kind in (FULL, SWAPPED):
+                order = nameorder.column_order(values, normalize_header(title))
+                col.kind, col.mixed = SWAPPED if order == nameorder.LAST_FIRST else FULL, order is None
+                col.ordered = order is not None and any(map(nameorder.vote, values))
             self.columns.append(col)
         if not {"street", "plz", "place"} & self.address_cols.keys():
             self.address_cols.pop("city", None)     # "Ort" allein kann auch ein Filialort sein

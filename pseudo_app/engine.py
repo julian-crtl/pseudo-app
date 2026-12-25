@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING
 
 from openpyxl.utils import get_column_letter
 
-from . import address, details, docx, history, pdf, tables, word_convert, xlsx_rewrite
+from . import address, details, docx, history, nameorder, pdf, tables, word_convert, xlsx_rewrite
 from .blocks import Block, Span
 from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, parse_name, split_people
 from .project import FIRST, FULL, LAST, STYLE_FAKE, Person, Project
 from .resolver import Mentions, NameRef, Resolver
-from .tables import NONE, TABLE_SUFFIXES, Table, classify_header, normalize_header
+from .tables import NONE, SWAPPED, TABLE_SUFFIXES, Table, classify_header, normalize_header
 
 if TYPE_CHECKING:                       # das Sprachmodell wird erst bei Bedarf geladen
     from .detect import Hit, Suggestion
@@ -188,7 +188,8 @@ def remember_columns(project: Project, files: list[SourceFile]) -> None:
                 if key and (automatic not in (FULL, FIRST, LAST) and col.kind != NONE
                             or automatic in (FULL, FIRST, LAST, "maybe") and col.kind == NONE
                             or key in project.column_rules):
-                    project.column_rules[key] = col.kind
+                    # Die Reihenfolge wird bei jeder Datei neu bestimmt
+                    project.column_rules[key] = FULL if col.kind == SWAPPED else col.kind
 
 
 class Scan:
@@ -213,7 +214,11 @@ class Scan:
         for file in self.files:
             label = str(file.relative)
             for table in file.tables:
-                by_kind = {k: [c.index for c in table.columns if c.kind == k] for k in (FULL, FIRST, LAST)}
+                by_kind = {k: [c.index for c in table.columns if c.kind == k or k == FULL and c.kind == SWAPPED]
+                           for k in (FULL, FIRST, LAST)}
+                swapped = {c.index for c in table.columns if c.kind == SWAPPED}
+                mixed = {c.index for c in table.columns if c.mixed}
+                ordered = {c.index for c in table.columns if c.ordered or c.kind == SWAPPED}
                 pair = (by_kind[FIRST][0], by_kind[LAST][0]) if by_kind[FIRST] and by_kind[LAST] else None
                 singles = [c for k in by_kind for c in by_kind[k] if not pair or c not in pair]
                 # Geschlecht und Geburtsdatum gehören nur dann sicher zum Namen,
@@ -233,7 +238,7 @@ class Scan:
                         if (first or last) and not project.is_code(first) and not project.is_code(last) \
                                 and classify_header(last or first) not in (FIRST, LAST, FULL):
                             raw = f"{last}, {first}" if last and first else last or first
-                            ref = self.mentions.add(raw, label, gender=gender, birth=birth)
+                            ref = self.mentions.add(raw, label, gender=gender, birth=birth, ordered=True)
                             for c, kind, text in ((pair[0], FIRST, first), (pair[1], LAST, last)):
                                 if text:
                                     self.cells.append(CellHit(file, table, r, c, kind, [Segment(text, ref)]))
@@ -247,8 +252,11 @@ class Scan:
                         segments = []
                         for name, piece in pieces:
                             ref = None
+                            if name and (c in swapped or c in mixed and nameorder.vote(name) == nameorder.LAST_FIRST):
+                                name = nameorder.with_comma(name)
                             if name and parse_name(name).key and not project.is_code(name):
-                                ref = self.mentions.add(name, label, gender=gender if alone else "",
+                                ref = self.mentions.add(name, label, ordered="," in name or c in ordered,
+                                                        gender=gender if alone else "",
                                                         birth=birth if alone else "")
                             segments.append(Segment(piece, ref))
                         if any(s.ref for s in segments):

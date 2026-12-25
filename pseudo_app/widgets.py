@@ -7,14 +7,13 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton,
-    QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
+    QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from . import address, details, engine, history, pdf, profiles, theme
 from .profiles import Settings
 from .project import STYLE_CODE, STYLE_FAKE, list_projects
-from .resolver import Question
 
 
 def label(text: str, name: str = "", wrap: bool = True) -> QLabel:
@@ -459,40 +458,6 @@ class NewProjectDialog(Dialog):
             self.error.show()
         else:
             self.accept()
-
-
-class QuestionDialog(Dialog):
-    """Eine Rückfrage: Ist das dieselbe Person?"""
-
-    def __init__(self, parent, question: Question):
-        super().__init__(parent, f"Wer ist „{question.raw}“?", 580)
-        self.group = QButtonGroup(self)
-        self.box.addWidget(label(question.text, "info"))
-        area, inner = QScrollArea(), QWidget()
-        inner.setObjectName("clear")
-        options = QVBoxLayout(inner)
-        options.setContentsMargins(0, 0, 6, 0)
-        options.setSpacing(8)
-        for person, reason in question.candidates:
-            option = QRadioButton(f"Dieselbe Person wie „{person.display}“\n{reason}")
-            self.group.addButton(option, person.id)
-            options.addWidget(option)
-        other = QRadioButton("Eine andere Person mit gleichem Namen" if question.same_name
-                             else "Eine andere, neue Person")
-        self.group.addButton(other, 0)
-        options.addWidget(other)
-        options.addStretch()
-        area.setWidget(inner)
-        area.setWidgetResizable(True)
-        area.setMinimumHeight(min(70 + 76 * len(question.candidates), 380))
-        self.box.addWidget(area)
-        self.ok = button("Weiter", self.accept, True)
-        self.ok.setEnabled(False)           # bewusst keine Vorauswahl
-        self.group.idClicked.connect(lambda _: self.ok.setEnabled(True))
-        self.box.addLayout(row(button("Vorgang abbrechen", self.reject), None, self.ok))
-
-    def person_id(self) -> int | None:
-        return self.group.checkedId() or None
 
 
 class DropArea(QFrame):

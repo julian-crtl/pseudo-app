@@ -56,7 +56,6 @@ def states(w):
 
 def test_whole_flow(window, tmp_path, monkeypatch):
     app, w = window
-    questions = []
 
     def fill_project():
         d = QApplication.activeModalWidget()
@@ -80,18 +79,6 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     wait_for(app, lambda: w.stack.currentIndex() == 2)
     shot(w, "2_spalten")
 
-    def answer():
-        d = QApplication.activeModalWidget()
-        if isinstance(d, ui.QuestionDialog):
-            assert not d.ok.isEnabled()
-            d.group.buttons()[0].click()
-            shot(d, f"3_frage{len(questions)}")
-            questions.append(d)
-            d.ok.click()
-
-    timer = QTimer(interval=50)
-    timer.timeout.connect(answer)
-    timer.start()
     w.search_names()
     wait_for(app, lambda: w.stack.currentIndex() == 3)
     assert [w.suggest.item(r, 1).text() for r in range(w.suggest.rowCount())] == ["Klein", "Koch"]
@@ -101,16 +88,28 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     w.suggest.item(1, 0).setCheckState(ui.Qt.CheckState.Unchecked)
     shot(w, "3_vorschlaege")
     w.suggestions_done()
-    wait_for(app, lambda: w.stack.currentIndex() == 4)
-    timer.stop()
-    assert len(questions) >= 3 and w.review.rowCount() == 21
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "questions")
+    total = len(w.questions)
+    assert total >= 1 and not w.question_next.isEnabled()
+    shot(w, "3_fragen")
+    w.answer_boxes[0].setCurrentIndex(1)
+    w._back_from_questions()                                # Antwort bleibt beim Zurückgehen erhalten
+    w.suggestions_done()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "questions")
+    assert w.answer_boxes[0].currentIndex() == 1
+    while ui.PAGES[w.stack.currentIndex()] == "questions":
+        for box in w.answer_boxes:
+            box.setCurrentIndex(1)
+        assert w.question_next.isEnabled()
+        w.questions_done()
+    assert ui.PAGES[w.stack.currentIndex()] == "review" and w.review.rowCount() == 21
     assert "koch" in w.resolver.project.ignored
     shot(w, "4_pruefen")
     out = tmp_path / "aus"
     out.mkdir()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(out))
     w.review_done()                                      # PDF dabei: erst die Vorschau
-    assert w.stack.currentIndex() == 5
+    assert w.stack.currentIndex() == 6
     view = w.page_view
     assert len(view.bars) == 5
     z = view.scale
@@ -151,7 +150,7 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     w._turn(-1)
     assert len(view.manual) == 1
     w.export()
-    wait_for(app, lambda: w.stack.currentIndex() == 6)
+    wait_for(app, lambda: w.stack.currentIndex() == 7)
     shot(w, "5_ergebnis")
     done = sorted(out.iterdir())
     assert len(done) == 6
@@ -203,7 +202,7 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     back.mkdir()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(back))
     w.restore_files()
-    wait_for(app, lambda: w.stack.currentIndex() == 6)
+    wait_for(app, lambda: w.stack.currentIndex() == 7)
     assert openpyxl.load_workbook(next(back.iterdir())).worksheets[0]["A2"].value == "Max Müller"
 
 
@@ -499,3 +498,30 @@ def test_profiles(window, tmp_path, monkeypatch):
     w.new_project()
     assert w.store.project.strip_metadata and w.profile_button.text() == "Profil: Arztbrief"
     shot(w, "21_mit_profil")
+
+
+def test_many_questions_at_once(window, tmp_path):
+    """Große Tabelle mit Abkürzungen: gleichartige Fragen mit einem Klick beantworten."""
+    app, w = window
+    from pseudo_app.project import ProjectStore
+    from test_files import make
+    last = ["Aichinger", "Brandstetter", "Cordes", "Dorfner", "Eberle", "Forstner", "Gruber", "Huber", "Ilgner", "Jost"]
+    rows = [["Name"]] + [[f"Max {n}"] for n in last] + [["Moritz Jost"], ["Anna Kraus"], ["Anna Krause"]] + [[f"M. {n}"] for n in last]
+    path = make(tmp_path / "a.xlsx", rows)
+    w.store = ProjectStore.create("Viele", "geheim123")
+    w.show_files()
+    w.files = [ui.engine.load(path, Path("a.xlsx"), w.store.project)]
+    w.show_columns()
+    w.search_names()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "questions")
+    assert len(w.questions) == 11
+    w.kind_box.setCurrentIndex(w.kind_box.findData("Der Vorname ist abgekürzt"))
+    w.same_button.click()
+    assert "2 von 11 offen, bei 1 kommen mehrere" in w.question_left.text()     # Jost und Kraus/Krause
+    shot(w, "22_viele_fragen")
+    w.kind_box.setCurrentIndex(0)
+    for q, box in zip(w.questions, w.answer_boxes):
+        if box.currentIndex() == 0:
+            box.setCurrentIndex(box.findText("Max Jost") if "Jost" in q.raw else box.count() - 1)
+    w.questions_done()
+    assert ui.PAGES[w.stack.currentIndex()] == "review" and w.review.rowCount() == 13

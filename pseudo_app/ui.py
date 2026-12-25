@@ -16,14 +16,14 @@ from . import __version__, address, details, engine, history, pdf, profiles, the
 from .profiles import Settings
 from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, list_projects
 from .resolver import Resolver, german_date
-from .tables import NONE
+from .tables import NONE, SWAPPED
 from .widgets import (
-    DropArea, FileImage, FolderButton, NameRow, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, QuestionDialog, RestoreDialog,
+    DropArea, FileImage, FolderButton, NameRow, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, RestoreDialog,
     add_row, ask, button, check_item, label, make_table, row, tool)
 
 APP_NAME = "Pseudonymisierer"
-PAGES = ["start", "files", "columns", "suggestions", "review", "preview", "result"]
-KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (FIRST, "Vorname"), (LAST, "Nachname")]
+PAGES = ["start", "files", "columns", "suggestions", "questions", "review", "preview", "result"]
+KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (SWAPPED, "Nachname Vorname"), (FIRST, "Vorname"), (LAST, "Nachname")]
 FILE_FILTER = "Excel, CSV, Word und PDF (*.xlsx *.xls *.csv *.docx *.doc *.pdf)"
 
 
@@ -95,6 +95,7 @@ class MainWindow(QMainWindow):
         self.scan: engine.Scan | None = None
         self.resolver: Resolver | None = None
         self.load_errors: list[engine.FileResult] = []
+        self.given: dict[tuple, str] = {}       # schon gegebene Antworten, überleben „Zurück“
         self.restoring = False
         self.scanning = self.scan_again = False
         self.states: dict[str, str] = {}
@@ -109,7 +110,7 @@ class MainWindow(QMainWindow):
         box.addWidget(self.stack, 1)
         self.setCentralWidget(center)
         for build in (self._build_start, self._build_files, self._build_columns, self._build_suggestions,
-                      self._build_review, self._build_preview, self._build_result):
+                      self._build_questions, self._build_review, self._build_preview, self._build_result):
             self.stack.addWidget(build())
         self._fit()
         self.show_start()
@@ -269,7 +270,7 @@ class MainWindow(QMainWindow):
 
     def show_start(self) -> None:
         self.store, self.files, self.scan, self.resolver = None, [], None, None
-        self.paths, self.restoring = [], False
+        self.paths, self.restoring, self.given = [], False, {}
         known = bool(list_projects())
         self.start_title.setText("Welches Projekt möchtest du öffnen?" if known else "Lege dein erstes Projekt an")
         self.start_info.setText(
@@ -983,12 +984,135 @@ class MainWindow(QMainWindow):
 
     def _compared(self, resolver: Resolver) -> None:
         self.resolver = resolver
-        while question := resolver.next_question():
-            dialog = QuestionDialog(self, question)
-            if not dialog.exec():
-                return                      # zurück zur vorigen Seite, nichts gespeichert
-            resolver.answer(dialog.person_id())
-        self.show_review()
+        self.round = 0
+        self._ask_open()
+
+    def _ask_open(self) -> None:
+        """Alle offenen Fragen auf einer Seite; Folgefragen kommen in einer weiteren Runde."""
+        self.questions = self.resolver.open_questions()
+        if self.questions:
+            self.round += 1
+            self.show_questions()
+        else:
+            self.show_review()
+
+    def _build_questions(self) -> Page:
+        page = Page("Rückfragen", "")
+        self.question_info = page.info
+        self.kind_box = QComboBox()
+        self.kind_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.kind_box.setMinimumContentsLength(24)
+        self.kind_box.currentIndexChanged.connect(lambda _: self._filter_questions())
+        self.same_button = button("Alle: dieselbe Person", lambda: self._answer_shown(True))
+        self.other_button = button("Alle: andere Person", lambda: self._answer_shown(False))
+        self.same_button.setToolTip("Gilt für alle angezeigten Zeilen, bei denen nur eine Person in Frage kommt")
+        self.other_button.setToolTip("Gilt für alle angezeigten Zeilen")
+        page.body.addLayout(row(self.kind_box, None, self.same_button, self.other_button))
+        self.question_table = make_table(["Name in der Datei", "Ist das …", "Warum unsicher?"], {1: 290}, row_height=56)
+        self.question_table.setWordWrap(True)
+        page.body.addWidget(self.question_table, 1)
+        self.question_left = label("", "info", wrap=False)
+        self.question_next = button("Weiter", self.questions_done, True)
+        page.footer(button("Zurück", self._back_from_questions), self.question_left, None, self.question_next)
+        return page
+
+    @staticmethod
+    def _answer_key(question) -> tuple:
+        ref = question.ref
+        return ref.key, ref.birth, ref.prose_file
+
+    def show_questions(self) -> None:
+        table = self.question_table
+        table.setRowCount(0)
+        table.setRowCount(len(self.questions))
+        self.answer_boxes: list[QComboBox] = []
+        for r, q in enumerate(self.questions):
+            raw = q.raw + (f"\ngeb. {german_date(q.ref.birth)}" if q.ref.birth else "")
+            reason = q.category if q.same_name else "\n".join(dict.fromkeys(reason for _, reason in q.candidates))
+            if q.ref.context:
+                reason += f"\n{q.ref.context}"
+            for c, text in ((0, raw), (2, reason)):
+                item = QTableWidgetItem(text)
+                item.setToolTip(q.text)
+                if c == 2:
+                    item.setForeground(QColor(theme.MUTED))
+                table.setItem(r, c, item)
+            box = QComboBox()
+            box.setObjectName("cell")
+            box.addItem("Bitte wählen", None)
+            for person, _ in q.candidates:
+                birth = f" (geb. {german_date(person.births[0])})" if person.births else ""
+                box.addItem(f"{person.display}{birth}", person.id)
+            box.addItem("Eine andere Person", 0)
+            earlier = self.given.get(self._answer_key(q))
+            if earlier is not None:             # Antwort von vorhin wieder eintragen
+                box.setCurrentIndex(max(0, next((i for i in range(1, box.count()) if (
+                    box.itemText(i) == earlier)), 0)))
+            box.currentIndexChanged.connect(lambda _, i=r: self._answered(i))
+            box.setAccessibleName(f"Wer ist {q.raw}?")
+            box.wheelEvent = lambda event: event.ignore()       # beim Scrollen nichts verstellen
+            holder = QWidget()
+            holder.setObjectName("clear")
+            layout = QHBoxLayout(holder)
+            layout.setContentsMargins(0, 0, 14, 0)
+            layout.addWidget(box)
+            table.setCellWidget(r, 1, holder)
+            table.setRowHeight(r, max(56, 20 + 20 * max(raw.count("\n"), reason.count("\n")) + (38 if q.ref.context else 18)))
+            self.answer_boxes.append(box)
+        kinds = Counter(q.category for q in self.questions)
+        self.kind_box.blockSignals(True)
+        self.kind_box.clear()
+        self.kind_box.addItem(f"Alle Fragen ({len(self.questions)})", "")
+        for kind, count in kinds.most_common():
+            self.kind_box.addItem(f"{kind} ({count})", kind)
+        self.kind_box.blockSignals(False)
+        self.kind_box.setVisible(len(kinds) > 1)
+        self.question_info.setText(
+            ("Durch deine Antworten sind noch Fragen dazugekommen. " if self.round > 1 else "") +
+            "Diese Namen ähneln schon bekannten Personen. Gleichartige Fragen kannst du auf einmal beantworten, "
+            "einzelne danach noch ändern.")
+        self._filter_questions()
+        self._count_open()
+        self._go("questions")
+
+    def _filter_questions(self) -> None:
+        kind = self.kind_box.currentData()
+        for r, q in enumerate(self.questions):
+            self.question_table.setRowHidden(r, bool(kind) and q.category != kind)
+
+    def _answer_shown(self, same: bool) -> None:
+        skipped = 0
+        for r, q in enumerate(self.questions):
+            if self.question_table.isRowHidden(r):
+                continue
+            if same and len(q.candidates) != 1:
+                skipped += self.answer_boxes[r].currentIndex() == 0
+                continue
+            self.answer_boxes[r].setCurrentIndex(1 if same else self.answer_boxes[r].count() - 1)
+        self._count_open()
+        if skipped:
+            self.question_left.setText(f"{self.question_left.text()}, bei {skipped} kommen mehrere Personen in Frage")
+
+    def _answered(self, index: int) -> None:
+        box = self.answer_boxes[index]
+        self.given[self._answer_key(self.questions[index])] = box.currentText() if box.currentIndex() else ""
+        self._count_open()
+
+    def _count_open(self) -> None:
+        left = sum(1 for box in self.answer_boxes if box.currentIndex() == 0)
+        self.question_left.setText("Alle Fragen beantwortet" if not left else f"{left} von {len(self.questions)} offen")
+        self.question_next.setEnabled(left == 0)
+
+    def questions_done(self) -> None:
+        for q, box in zip(self.questions, self.answer_boxes):
+            self.resolver.answer(box.currentData() or None, q)
+        self._ask_open()
+
+    def _back_from_questions(self) -> None:
+        if self.scan.documents:
+            self._go("suggestions")
+        else:
+            self._go("columns")
 
     def _build_review(self) -> Page:
         page = Page("Namen prüfen", "")
