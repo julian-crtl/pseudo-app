@@ -7,6 +7,7 @@ from functools import lru_cache
 
 from rapidfuzz.distance import Levenshtein
 
+from . import medicine
 from .blocks import Block
 from .lexicon import AFTER_TITLE_NOT_NAME, ROLE_WORDS, SURNAMES, first_name_gender
 from .names import (PhraseIndex, WORD, _PARTICLES, fold, is_placeholder, parse_name, split_people,
@@ -14,7 +15,8 @@ from .names import (PhraseIndex, WORD, _PARTICLES, fold, is_placeholder, parse_n
 from .project import FULL
 from .tables import classify_header
 
-_CAP = r"[A-ZÄÖÜÀ-ÖØ-ÞĀ-Ž][^\W\d_]*(?:['’][^\W\d_]+)*(?:-[^\W\d_]+)*\.?"
+# Ein Punkt gehört nur zu Abkürzungen ("M. Müller"), sonst endet dort der Satz
+_CAP = r"(?:[A-ZÄÖÜÀ-ÖØ-ÞĀ-Ž]\.|[A-ZÄÖÜÀ-ÖØ-ÞĀ-Ž][^\W\d_]*(?:['’][^\W\d_]+)*(?:-[^\W\d_]+)*)"
 _PART = r"(?:von|van|de|der|den|del|della|da|di|du|zu|zur|zum|vom|al|el|bin|ibn|ten|ter|dos)"
 _TITLE = r"(?:Herrn?|Frau|Hr\.|Fr\.|Dr\.|Prof\.|Professorin|Professor|Familie|Fam\.|Dipl\.-\w+\.)"
 _TITLED = re.compile(rf"\b{_TITLE}(?:\s*(?:Dr\.|Prof\.|med\.|jur\.|rer\.|nat\.|phil\.|h\.\s?c\.|Dipl\.-\w+\.))*"
@@ -22,6 +24,10 @@ _TITLED = re.compile(rf"\b{_TITLE}(?:\s*(?:Dr\.|Prof\.|med\.|jur\.|rer\.|nat\.|p
 _PAIR = re.compile(rf"(?<![\w-])(?P<name>{_CAP}(?:[ \u00a0]+{_PART})*[ \u00a0-]+{_CAP})(?![\w-])")
 _LABEL = re.compile(r"^\s*(?P<label>[^:\n\t]{3,40}):[ \t\u00a0]*(?P<value>[^\n\t;]+)")
 _GENDER_BEFORE = re.compile(r"\b(Herrn?|Hr\.|Frau|Fr\.)\s+(?:(?:Prof|Dr|Dipl|med|jur|rer|nat|phil)\S*\s+)*$")
+_JOB = re.compile(r"\w*(?:therapeut|psycholog|ärztin|arzt|chirurg|pfleger|schwester|helfer|operateur|untersucher)(?:in)?", re.I)
+_NURSE = re.compile(rf"\b(?:\w*[Ss]chwester|\w*[Pp]fleger(?:in)?|Hebamme|Psychologin|Psychologe)[ \u00a0]+(?P<name>{_CAP})(?![\w-])")
+_TITLE_BEFORE = re.compile(r"\b(?:Herrn?|Frau|Hr\.|Fr\.|Dr\.|Prof\.|Professorin|Professor|med\.|Familie|Fam\.|Patient(?:in)?:?|"
+                           r"Schwester|Pfleger|Name:|(?:Ober|Assistenz|Fach|Chef|Haus|Stations)(?:arzt|ärztin))\s+$")
 _ORG = re.compile(r"\s*(?:GmbH|AG|KG|OHG|GbR|UG|mbH|SE|e\.\s?V\.|&|Stiftung|Institut|Straße|Str\.|Platz)")
 
 _STREET = re.compile(r"(?:weg|platz|allee|gasse|ring|damm|ufer)$", re.I)
@@ -39,6 +45,9 @@ class Hit:
     kind: str = FULL
     gender: str = ""
     ref: object = None              # NameRef, setzt engine
+    prio: int = 9                   # Quelle: 0 Tabelle, 1 bekannt, 2 Titel/Sprachmodell, ab 4 Hinweise
+    titled: bool = False            # steht hinter "Herr", "Dr." usw.
+    term: bool = False              # medizinischer Fachbegriff, bleibt stehen
 
     @property
     def key(self) -> str:
@@ -86,8 +95,11 @@ class _Finder:
         # Titel und Rollenwörter gehören nicht zum Namen
         rest, _ = strip_titles(piece)
         start += len(piece) - len(rest)
-        while (m := re.match(r"([^\W\d_]+)\s+(?=\S)", text[start:end])) and m.group(1).lower() in ROLE_WORDS:
+        while (m := re.match(r"([^\W\d_]+)\s+(?=\S)", text[start:end])) and (
+                m.group(1).lower() in ROLE_WORDS or _JOB.fullmatch(m.group(1))):
             start += m.end()
+        rest, _ = strip_titles(text[start:end])             # "Operateur Dr. Weber"
+        start = end - len(rest)
         piece = text[start:end]
         if piece.endswith(".") and not re.search(r"\b\w\.$", piece):
             end, piece = end - 1, piece[:-1]
@@ -101,7 +113,8 @@ class _Finder:
             return                                                  # "Schäferstraße", "Lindenweg 3"
         before = _GENDER_BEFORE.search(text[:start])
         gender = "" if not before else "m" if before.group(1).startswith("H") else "f"
-        self.found.append((prio, start - end, Hit(self.block, start, end, raw or piece, sure, kind, gender)))
+        self.found.append((prio, start - end, Hit(self.block, start, end, raw or piece, sure, kind, gender,
+                                                     prio=prio, titled=bool(_TITLE_BEFORE.search(text[:start])))))
 
     def result(self) -> list[Hit]:
         chosen: list[Hit] = []
@@ -118,7 +131,7 @@ class _Finder:
 def _good_name(text: str) -> bool:
     """Mehrteilig und mit einem bekannten Vornamen beginnend."""
     name = parse_name(text)
-    return bool(name.completeness == 2 and name.last
+    return bool(name.completeness == 2 and len(name.last.strip(".")) > 1 and name.last.split()[-1][0].isupper()
                 and first_name_gender(name.first.split()[0]) is not None)
 
 
@@ -154,8 +167,12 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
         for m in WORD.finditer(text):
             if fold(m.group()) in extra_words and m.group()[0].isupper():
                 f.add(*m.span(), True, 1)
-        for m in _TITLED.finditer(text):
-            if m.group("name").split()[0].lower() not in AFTER_TITLE_NOT_NAME:
+        pos = 0
+        while m := _TITLED.search(text, pos):
+            pos = m.end()
+            if m.group("name").split()[0].lower() in AFTER_TITLE_NOT_NAME:
+                pos = m.start("name")                       # "Frau Kollegin Dr. Brandstetter"
+            else:
                 start, end = m.span("name")
                 # "Frau Schmidt Bescheid geben": nur Wörter, die Eigennamen sein können
                 for token in reversed(doc[:]):
@@ -163,6 +180,9 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
                             and token.pos_ == "NOUN" and token.ent_type_ != "PER":
                         end = token.idx
                 f.add(start, end, True, 2)
+        for m in _NURSE.finditer(text):                     # "Schwester Marit"
+            if first_name_gender(m.group("name")) is not None:
+                f.add(*m.span("name"), False, 4)
         for ent in doc.ents:
             if ent.label_ != "PER":
                 continue
@@ -224,7 +244,12 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
             hit.sure = hit.sure or bool(hit.gender) or token in parts and hit.kind == FULL and hit.sure
     sure_keys = {h.key for h in hits if h.sure}
     for hit in hits:
-        hit.sure = hit.sure or hit.key in sure_keys
+        span = (hit.block.text, hit.start, hit.end)
+        if hit.prio >= 2 and not hit.titled:
+            # Bekannte und angeredete Personen bleiben immer Personen
+            hit.term = medicine.overrides_name(*span) or \
+                not hit.sure and hit.key not in sure_keys and medicine.is_term(*span)
+        hit.sure = not hit.term and (hit.sure or hit.key in sure_keys)
     return hits
 
 
@@ -238,7 +263,7 @@ def context(hit: Hit) -> str:
 def suggestions(hits: list[Hit], ignored: set[str]) -> list[Suggestion]:
     found: dict[str, Suggestion] = {}
     for hit in hits:
-        if hit.sure or hit.key in ignored:
+        if hit.sure or hit.term or hit.key in ignored:
             continue
         item = found.setdefault(hit.key, Suggestion(hit.raw))
         item.count += 1

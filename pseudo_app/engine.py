@@ -200,6 +200,7 @@ class Scan:
         self.cells: list[CellHit] = []
         self.hits: list[tuple[SourceFile, Hit]] = []
         self.suggestions: list[Suggestion] = []
+        self.terms: list[str] = []              # medizinische Fachbegriffe, bleiben stehen
         self.extra: list[str] = []
         self._scan_tables()
         self._table_counts = [(ref, ref.count) for ref in self.mentions.refs.values()]
@@ -270,11 +271,14 @@ class Scan:
             if name.first_tokens:
                 known.add_name(name, display)
         rejected = {parse_name(s.raw).key for s in self.suggestions if not s.accepted}
-        self.hits = []
+        self.hits, terms = [], {}
         for file in self.documents:
             for hit in detect.detect(file.blocks, known, tuple(self.extra)):
-                if not Project.is_code(hit.raw):
+                if hit.term:
+                    terms[hit.raw] = None
+                elif not Project.is_code(hit.raw):
                     self.hits.append((file, hit))
+        self.terms = sorted(terms, key=str.casefold)
         # Was in einer Datei sicher ist, ist es auch in den anderen.
         sure = {h.key for _, h in self.hits if h.sure}
         for _, hit in self.hits:

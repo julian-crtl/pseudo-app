@@ -799,12 +799,19 @@ class MainWindow(QMainWindow):
         page.body.addWidget(label("Sicher gefunden", "strong"))
         self.sure_list = label("", "info")
         self.sure_list.setAlignment(Qt.AlignmentFlag.AlignTop)
-        area = QScrollArea()
-        area.setWidget(self.sure_list)
-        area.setWidgetResizable(True)
-        area.setMinimumHeight(64)
-        area.setMaximumHeight(96)
-        page.body.addWidget(area)
+        self.term_title = label("Als medizinischer Fachbegriff erkannt, bleibt stehen", "strong")
+        self.term_list = label("", "info")
+        self.term_list.setAlignment(Qt.AlignmentFlag.AlignTop)
+        for title, text in ((None, self.sure_list), (self.term_title, self.term_list)):
+            if title:
+                page.body.addWidget(title)
+            area = QScrollArea()
+            area.setWidget(text)
+            area.setWidgetResizable(True)
+            area.setMinimumHeight(40)
+            area.setMaximumHeight(72)
+            page.body.addWidget(area)
+        self.term_area = area
         self.extra_name = QLineEdit(placeholderText="Fehlt ein Name? Hier eintragen, z. B. Erika Beispiel")
         self.extra_name.returnPressed.connect(self.add_extra)
         page.body.addLayout(row(self.extra_name, button("Hinzufügen", self.add_extra)))
@@ -832,6 +839,10 @@ class MainWindow(QMainWindow):
         self.suggest_buttons.setVisible(len(items) > 1)
         sure = dict.fromkeys(h.raw for _, h in self.scan.hits if h.sure)
         self.sure_list.setText(", ".join(sure) or "Noch keine Namen")
+        self.term_list.setText(", ".join(self.scan.terms))
+        for item in (self.term_title, self.term_area):
+            item.setVisible(bool(self.scan.terms))
+        self.term_title.setToolTip("Ist doch ein Name dabei, trage ihn unten ein.")
         self.suggest_info.setText(
             "Bei diesen Wörtern ist sich die App nicht sicher. Entferne das Häkchen, wenn es kein Name ist."
             if items else "Es gibt keine unsicheren Funde. Prüfe nur, ob unten ein Name fehlt.")
@@ -1204,11 +1215,15 @@ def main() -> int:
 
         from .blocks import Block
         from .detect import detect
+        from . import medicine
         from .names import PhraseIndex
         app.processEvents()
         hits = detect([Block("", 0, "Gestern rief Sabine Köhler aus Bonn an.")], PhraseIndex())
         if [h.raw for h in hits] != ["Sabine Köhler"]:
             return 3
+        if not detect([Block("", 0, "Morbus Basedow und Clexane 40 mg")], PhraseIndex())[0].term \
+                or not medicine.is_term("Azathioprin", 0, 11):
+            return 6                        # Fachwortliste fehlt
         if "Sabine Köhler" not in pdf.self_test("Gestern rief Sabine Köhler aus Bonn an."):
             return 4
         return 0 if "IBM Plex Sans" in QFontDatabase.families() and not theme.icon("plus").isNull() else 5

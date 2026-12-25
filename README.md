@@ -24,6 +24,9 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
   sind gelöscht, geschwärzte PDFs lassen sich daher nicht zurückübersetzen.
 - Scans liest die App per Texterkennung. Handschrift, Unterschriften und Stempel erkennt sie nicht: dafür kann man
   in der Vorschau selbst Balken ziehen, verschieben, in der Größe ändern und löschen.
+- Medizinische Fachbegriffe („Clexane“, „Morbus Crohn“, „Weber nicht lateralisiert“) werden nicht als Name
+  vorgeschlagen, sondern auf der Seite „Vorschläge prüfen“ gesammelt angezeigt. Die Wortliste stammt aus Wikidata (CC0)
+  und lässt sich mit `werkzeug_medizin.py` neu bauen.
 - Gleicher Name mit anderem Geburtsdatum: die App fragt nach. Dafür speichert sie Geburtsdaten in der
   verschlüsselten Projektdatei.
 - In Freitext-Zellen von Tabellen werden nur bekannte *vollständige* Namen ersetzt. Einzelne Nachnamen

@@ -228,6 +228,22 @@ Der Zustand der Wohnung wurde gemeinsam geprüft und in Ordnung befunden.</p>"""
     aus.save(ORDNER / "08_scan.pdf", garbage=3, deflate=True)
 
 
+def arztbrief():
+    d = Document()
+    for zeile in """Sehr geehrte Frau Kollegin Dr. Brandstetter,
+wir berichten über Ihren Patienten Herrn Tobias Reinfeld, der sich in unserer stationären Behandlung befand.
+Diagnosen: Akute Cholezystitis, arterielle Hypertonie, Morbus Basedow, Z. n. Appendektomie 1998
+Medikation: Ramipril 5 mg 1-0-0, Clexane 40 mg s. c., Novalgin 500 mg bei Bedarf
+Impfungen: Priorix, Rotarix
+Untersuchung: Murphy-Zeichen positiv, McBurney und Lanz unauffällig, Rinne beidseits positiv, Weber nicht lateralisiert.
+Babinski beidseits negativ, Lasègue negativ, Romberg unsicher. Physiotherapie nach Bobath empfohlen.
+Die Operation erfolgte durch Oberarzt Dr. Falkner. Postoperativ Verlegung auf die Normalstation.
+Hartmann aus der Verwaltung wurde informiert. Schwester Marit begleitete Herrn Reinfeld.
+Prof. Dr. med. Henrike Sandmann""".splitlines():
+        d.add_paragraph(zeile)
+    d.save(ORDNER / "09_arztbrief.docx")
+
+
 if __name__ == "__main__":
     kunden()
     schreibweisen()
@@ -237,4 +253,5 @@ if __name__ == "__main__":
     protokoll()
     rechnung()
     scan()
+    arztbrief()
     print("Testdateien erzeugt in", ORDNER)

@@ -294,3 +294,19 @@ def test_source_and_target_folder(window, tmp_path, monkeypatch):
     w.refresh_files()
     wait_for(app, lambda: w.source_button.problem)
     assert states(w) == ["Original nicht gefunden"]
+
+
+def test_medical_terms_are_shown(window):
+    app, w = window
+    from pseudo_app.project import ProjectStore
+    name = "09_arztbrief.docx"
+    w.store = ProjectStore.create("Praxis", "geheim123")
+    w.show_files()
+    w.files = [ui.engine.load(TESTDATEN / name, Path(name), w.store.project)]
+    w._searched(ui.engine.Scan(w.files, w.store.project))
+    app.processEvents()
+    shot(w, "11_arztbrief")
+    assert w.term_area.isVisible() and "Clexane" in w.term_list.text()
+    w.resize(1000, 560)
+    app.processEvents()
+    assert w.extra_name.isVisible() and w.extra_name.mapTo(w, w.extra_name.rect().bottomLeft()).y() < 560
