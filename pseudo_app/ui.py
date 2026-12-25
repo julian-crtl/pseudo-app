@@ -12,12 +12,13 @@ from PySide6.QtWidgets import (
     QListWidget, QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QStackedWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import __version__, address, details, engine, history, pdf, theme
+from . import __version__, address, details, engine, history, pdf, profiles, theme
+from .profiles import Settings
 from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, list_projects
 from .resolver import Resolver, german_date
 from .tables import NONE
 from .widgets import (
-    DropArea, FileImage, FolderButton, NameRow, NewProjectDialog, OptionsDialog, PageView, PasswordDialog, QuestionDialog, RestoreDialog,
+    DropArea, FileImage, FolderButton, NameRow, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, QuestionDialog, RestoreDialog,
     add_row, ask, button, check_item, label, make_table, row, tool)
 
 APP_NAME = "Pseudonymisierer"
@@ -120,7 +121,8 @@ class MainWindow(QMainWindow):
         self.sidebar.setFixedWidth(196 if narrow else 224)
         self.details.setFixedWidth(274 if narrow else 312)
         self.bar_side.setFixedWidth(274 if narrow else 312)
-        self.option_label.setVisible(not narrow)
+        self.profile_button.setMaximumWidth(140 if narrow else 280)
+        self._show_profile()
         self.waiting.setVisible(not narrow)
         for column in (3, 4):               # steht auch im Detailbereich
             self.file_table.setColumnHidden(column, narrow)
@@ -284,6 +286,9 @@ class MainWindow(QMainWindow):
             self.store = ProjectStore.create(dialog.name.text().strip(), dialog.pw1.text(),
                                              dialog.style_box.currentData())
             self.store.project.address_mode = dialog.address_box.currentData()
+            if profile := profiles.get(dialog.profile_box.currentData()):
+                profile.settings.apply(self.store.project)
+                self.store.project.profile = profile.id
             self._save_list()
             self.show_files()
 
@@ -353,12 +358,13 @@ class MainWindow(QMainWindow):
         page.body.addLayout(holder, 1)
         self.files_body, self.drop_holder = page.body, holder
         self.option_button = button("Optionen", self.edit_options)
-        self.option_label = label("", "info", wrap=False)
+        self.profile_button = button("", self._profile_menu, icon="runter")
+        self.profile_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)      # Pfeil rechts vom Text
         self.waiting = label("", "info")
         self.next_button = button("", self.analyze, True)
         page.foot.addWidget(self.waiting, 1)
         page.foot.addStretch()
-        page.footer(self.option_label, self.option_button, self.next_button)
+        page.footer(self.profile_button, self.option_button, self.next_button)
 
         both = QWidget()
         both.setObjectName("page")
@@ -404,24 +410,58 @@ class MainWindow(QMainWindow):
         self._go("files")
         self.refresh_files()
 
+    # ---- Optionen und Profile
     def _show_options(self) -> None:
-        project = self.store.project
-        chosen = ["Namen"] + (["Adressen"] if project.address_mode != address.KEEP else []) + [
-            details.TITLES[k] for k in details.KINDS if project.detail_modes.get(k, details.KEEP) != details.KEEP]
-        self.option_label.setText("Ersetzt nur Namen" if len(chosen) == 1 else f"Ersetzt Namen + {len(chosen) - 1} weitere Angaben"
-                                  if len(chosen) > 2 else f"Ersetzt Namen + {chosen[1]}")
-        self.option_button.setToolTip("Ersetzt werden: " + ", ".join(chosen) + (
-            "\nMetadaten werden vollständig entfernt" if project.strip_metadata else ""))
+        self.option_button.setToolTip(Settings.of(self.store.project).summary())
+        self._show_profile()
+
+    def _show_profile(self) -> None:
+        if self.store is None:
+            return
+        profile, changed = profiles.state(self.store.project)
+        text = "Kein Profil" if profile is None else f"{profile.name} (angepasst)" if changed else profile.name
+        shown = text if profile is None or self.width() < 1180 else f"Profil: {text}"
+        width = self.profile_button.maximumWidth() - 62
+        self.profile_button.setText(self.profile_button.fontMetrics().elidedText(shown, Qt.TextElideMode.ElideRight, width))
+        self.profile_button.setAccessibleName(f"Bearbeitungsprofil: {text}")
+        self.profile_button.setToolTip(f"Bearbeitungsprofil: {text}\n{Settings.of(self.store.project).summary()}")
+
+    def _profile_menu(self) -> None:
+        menu = self._build_profile_menu()
+        menu.exec(self.profile_button.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4)))
+
+    def _build_profile_menu(self) -> QMenu:
+        menu, (current, changed) = QMenu(self), profiles.state(self.store.project)
+        menu.setToolTipsVisible(True)
+        for p in profiles.load():
+            action = menu.addAction(p.name, lambda p=p: self.apply_profile(p))
+            action.setToolTip(p.settings.summary())
+            action.setCheckable(True)
+            action.setChecked(current is not None and p.id == current.id and not changed)
+        if menu.isEmpty():
+            menu.addAction("Noch keine Profile angelegt").setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("Profile verwalten …", self.manage_profiles)
+        return menu
+
+    def apply_profile(self, profile: profiles.Profile) -> None:
+        profile.settings.apply(self.store.project)
+        self.store.project.profile = profile.id
+        self._save_list()
+        self._show_options()
+
+    def manage_profiles(self) -> None:
+        ProfilesDialog(self).exec()
+        self._show_options()
 
     def edit_options(self) -> None:
-        dialog = OptionsDialog(self, self.store.project)
+        project = self.store.project
+        dialog = OptionsDialog(self, Settings.of(project), profile_id=project.profile)
         if dialog.exec():
-            self.store.project.style = dialog.style_box.currentData()
-            self.store.project.address_mode = dialog.address_box.currentData()
-            self.store.project.strip_metadata = dialog.meta_box.isChecked()
-            self.store.project.detail_modes = {k: box.currentData() for k, box in dialog.detail_boxes.items()}
+            dialog.settings().apply(project)
+            project.profile = dialog.profile_id
             self._save_list()
-            self._show_options()
+        self._show_options()
 
     # ---- Quell- und Zielordner
     def _show_folders(self, problem: str = "") -> None:

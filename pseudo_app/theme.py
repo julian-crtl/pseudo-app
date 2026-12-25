@@ -29,6 +29,7 @@ _ICONS = {
     "ordner": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
     "schloss": '<rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
+    "runter": '<path d="M6 9l6 6 6-6"/>',
     "minus": '<path d="M5 12h14"/>',
     "links": '<path d="M15 6l-6 6 6 6"/>',
     "rechts": '<path d="M9 6l6 6-6 6"/>',
@@ -144,6 +145,8 @@ QComboBox#cell {{ min-height: 20px; padding: 4px 10px; background: {BG}; }}
 QComboBox QAbstractItemView, QMenu {{ background: {RAISED}; border: 1px solid {EDGE}; outline: 0; padding: 4px;
     selection-background-color: {SELECT}; }}
 QMenu::item {{ padding: 9px 22px 9px 14px; border-radius: 4px; }}
+QMenu::separator {{ height: 1px; background: {EDGE}; margin: 4px 8px; }}
+QMenu::item:disabled {{ color: {FAINT}; }}
 QMenu::item:selected {{ background: #3a424b; }}
 
 QCheckBox {{ spacing: 11px; padding: 6px 0; font-weight: 500; }}

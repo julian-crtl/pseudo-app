@@ -335,8 +335,8 @@ def test_address_option(window, tmp_path, monkeypatch):
 
     QTimer.singleShot(50, choose)
     w.edit_options()
-    assert w.store.project.strip_metadata and "Metadaten" in w.option_button.toolTip()
-    assert w.store.project.address_mode == address.CODE and w.option_label.text() == "Ersetzt Namen + 2 weitere Angaben"
+    assert w.store.project.strip_metadata and "Metadaten entfernen" in w.option_button.toolTip()
+    assert w.store.project.address_mode == address.CODE and w.profile_button.text() == "Kein Profil"
     w.analyze()
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "suggestions")
     w.suggestions_done()
@@ -404,3 +404,98 @@ def test_drop_anywhere(window, tmp_path):
     assert event.isAccepted()
     w.dropEvent(QDropEvent(QPointF(400, 300), copy, data, left, none))
     assert w.file_table.rowCount() == 1
+
+
+def test_profiles(window, tmp_path, monkeypatch):
+    app, w = window
+    from pseudo_app import address, profiles, widgets
+    from pseudo_app.project import ProjectStore
+    w.store = ProjectStore.create("Eins", "geheim123")
+    w.show_files()
+    assert w.profile_button.text() == "Kein Profil"
+    assert [a.text() for a in w._build_profile_menu().actions() if a.text()] == ["Noch keine Profile angelegt", "Profile verwalten …"]
+
+    # Aus den Optionen heraus speichern
+    def name_it():
+        d = QApplication.activeModalWidget()
+        d.edit.setText("Arztbrief")
+        d.accept()
+
+    def options():
+        d = QApplication.activeModalWidget()
+        d.address_box.setCurrentIndex(d.address_box.findData(address.CODE))
+        d.meta_box.setChecked(True)
+        QTimer.singleShot(50, name_it)
+        d.save_as_profile()
+        shot(d, "17_optionen_profil")
+        assert d.sizeHint().height() < 540
+        d.accept()
+
+    QTimer.singleShot(50, options)
+    w.edit_options()
+    letter = profiles.by_name("Arztbrief")
+    assert w.store.project.profile == letter.id and w.profile_button.text() == "Profil: Arztbrief"
+
+    # In einem zweiten Projekt anwenden, danach abweichen
+    w.store = ProjectStore.create("Zwei", "geheim123")
+    w.show_files()
+    action = w._build_profile_menu().actions()[0]
+    assert action.text() == "Arztbrief" and not action.isChecked()
+    w.apply_profile(letter)
+    assert w.store.project.address_mode == address.CODE and w.store.project.strip_metadata
+    assert w._build_profile_menu().actions()[0].isChecked()
+    w.store.project.strip_metadata = False
+    w._show_options()
+    assert "angepasst" in w.profile_button.toolTip()
+    assert ProjectStore.open(w.store.path, "geheim123").project.profile == letter.id
+
+    # Verwalten: neu, exportieren, ändern, importieren, löschen
+    d = widgets.ProfilesDialog(w)
+    d.show()
+
+    def new():
+        o = QApplication.activeModalWidget()
+        o._save_profile()
+        assert not o.error.isHidden()                       # ohne Namen geht es nicht
+        o.name_edit.setText("Weitergabe streng")
+        o.address_box.setCurrentIndex(o.address_box.findData(address.BLACK))
+        shot(o, "18_profil_neu")
+        assert o.sizeHint().height() < 540
+        o._save_profile()
+
+    QTimer.singleShot(50, new)
+    d.new()
+    assert d.list.count() == 2 and d.current().name == "Weitergabe streng"
+    shot(d, "19_profile")
+    file = tmp_path / "streng"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(file), ""))
+    d.export()
+    file = file.with_suffix(".pseudoprofil")
+    strict = d.current()
+    profiles.save(strict.name, profiles.Settings(), strict.id)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(file), ""))
+    monkeypatch.setattr(widgets, "ask", lambda *a: False)
+    d.load_file()                                           # beide behalten
+    assert sorted(p.name for p in profiles.load()) == ["Arztbrief", "Weitergabe streng", "Weitergabe streng (2)"]
+    monkeypatch.setattr(widgets, "ask", lambda *a: True)
+    d.load_file()                                           # ersetzen
+    assert profiles.get(strict.id).settings.address_mode == address.BLACK and len(profiles.load()) == 3
+    d.delete()
+    assert len(profiles.load()) == 2
+    d.close()
+
+    # Neues Projekt mit Profil
+    def create():
+        n = QApplication.activeModalWidget()
+        n.name.setText("Drei")
+        n.pw1.setText("geheim123")
+        n.pw2.setText("geheim123")
+        n.profile_box.setCurrentIndex(n.profile_box.findData(letter.id))
+        assert not n.address_box.isEnabled() and n.address_box.currentData() == address.CODE
+        shot(n, "20_neues_projekt")
+        n.check()
+
+    QTimer.singleShot(50, create)
+    w.new_project()
+    assert w.store.project.strip_metadata and w.profile_button.text() == "Profil: Arztbrief"
+    shot(w, "21_mit_profil")

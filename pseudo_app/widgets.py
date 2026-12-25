@@ -1,6 +1,7 @@
 """Bausteine der Oberfläche: Knöpfe, Dialoge, Ablagefläche, PDF-Seite."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
@@ -10,7 +11,8 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton,
     QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
-from . import address, details, engine, history, pdf, theme
+from . import address, details, engine, history, pdf, profiles, theme
+from .profiles import Settings
 from .project import STYLE_CODE, STYLE_FAKE, list_projects
 from .resolver import Question
 
@@ -223,34 +225,174 @@ class PasswordDialog(Dialog):
 
 
 class OptionsDialog(Dialog):
-    """Was soll in diesem Projekt wie ersetzt werden?"""
+    """Einstellungen eines Projekts oder, mit `name`, eines Bearbeitungsprofils."""
 
-    def __init__(self, parent, project):
-        super().__init__(parent, "Optionen für dieses Projekt", 600)
-        self.style_box, self.address_box = style_combo(project.style), address_combo(project.address_mode)
-        self.detail_boxes = {kind: mode_combo(f"{details.PREFIX[kind]}_001", project.detail_modes.get(kind, details.KEEP))
-                             for kind in details.KINDS}
-        births = self.detail_boxes[details.BIRTH]
-        births.insertItem(2, "Nur das Jahr behalten (1951)", details.YEAR)
-        births.setCurrentIndex(births.findData(project.detail_modes.get(details.BIRTH, details.KEEP)))
+    def __init__(self, parent, settings: Settings, name: str | None = None, profile_id: str = ""):
+        super().__init__(parent, "Optionen für dieses Projekt" if name is None else "Bearbeitungsprofil", 600)
+        self.profile_id = profile_id            # Projekt: angewendetes Profil; Profil: das bearbeitete
+        self.name_edit = QLineEdit(name or "", placeholderText="z. B. Arztbrief", maxLength=60)
+        self.style_box, self.address_box = style_combo(settings.style), address_combo(settings.address_mode)
+        self.detail_boxes = {kind: mode_combo(f"{details.PREFIX[kind]}_001") for kind in details.KINDS}
+        self.detail_boxes[details.BIRTH].insertItem(2, "Nur das Jahr behalten (1951)", details.YEAR)
         form = QFormLayout()
         form.setSpacing(8)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        for text, field in [("Namen ersetzen durch", self.style_box), ("Adressen", self.address_box)] + [
-                (details.TITLES[k], box) for k, box in self.detail_boxes.items()]:
+        rows = [("Name des Profils", self.name_edit)] if name is not None else []
+        rows += [("Namen ersetzen durch", self.style_box), ("Adressen", self.address_box)]
+        for text, field in rows + [(details.TITLES[k], box) for k, box in self.detail_boxes.items()]:
             caption = label(text, "strong", wrap=False)
             caption.setMinimumHeight(42)
             caption.setBuddy(field)
             form.addRow(caption, field)
         self.box.addLayout(form)
         self.meta_box = QCheckBox("Metadaten vollständig entfernen")
-        self.meta_box.setChecked(project.strip_metadata)
         self.meta_box.setToolTip("Titel, Schlagwörter, Erstell- und Bearbeitungszeiten, eigene Eigenschaften,\n"
                                  "Aufnahmeort und -datum eingefügter Fotos. Autor und Firma werden immer entfernt.")
         self.box.addWidget(self.meta_box)
-        self.box.addWidget(label("Pseudonymisiert: Gleiche Angaben bekommen dasselbe Pseudonym und lassen sich wiederherstellen "
-                                 "(außer in PDFs). Geschwärzt oder nur das Jahr: nicht wiederherstellbar.", "info"))
-        self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Übernehmen", self.accept, True)))
+        self.error = label("", "warntext")
+        self.error.hide()
+        self.box.addWidget(self.error)
+        self.name_edit.textChanged.connect(lambda _: self.error.hide())
+        cancel, buttons = button("Abbrechen", self.reject), [None]
+        if name is None:
+            self.box.addWidget(label("Pseudonymisiert: Gleiche Angaben bekommen dasselbe Pseudonym und lassen sich "
+                                     "wiederherstellen (außer in PDFs). Geschwärzt oder nur das Jahr: nicht wiederherstellbar.", "info"))
+            self.profile_button = button("Als Profil speichern …", self.save_as_profile, quiet=True)
+            buttons = [self.profile_button, None]
+            ok = button("Übernehmen", self.accept, True)
+        else:
+            ok = button("Speichern", self._save_profile, True)
+        self.box.addLayout(row(*buttons, cancel, ok))
+        self.show_settings(settings)
+
+    def show_settings(self, settings: Settings) -> None:
+        self.style_box.setCurrentIndex(self.style_box.findData(settings.style))
+        self.address_box.setCurrentIndex(self.address_box.findData(settings.address_mode))
+        for kind, box in self.detail_boxes.items():
+            box.setCurrentIndex(box.findData(getattr(settings, kind)))
+        self.meta_box.setChecked(settings.strip_metadata)
+
+    def settings(self) -> Settings:
+        return Settings(self.style_box.currentData(), self.address_box.currentData(),
+                        *(self.detail_boxes[k].currentData() for k in details.KINDS), self.meta_box.isChecked())
+
+    def _save_profile(self) -> None:
+        try:
+            self.profile_id = profiles.save(self.name_edit.text(), self.settings(), self.profile_id).id
+        except profiles.ProfileError as e:
+            self.error.setText(str(e))
+            self.error.show()
+        else:
+            self.accept()
+
+    def save_as_profile(self) -> None:
+        dialog = NameDialog(self, "Als Profil speichern", "z. B. Arztbrief")
+        if not dialog.exec():
+            return
+        old = profiles.by_name(dialog.edit.text())
+        if old and not ask(self, "Profil ersetzen", f"Das Profil „{old.name}“ gibt es schon. Soll es mit den jetzigen "
+                                                    "Einstellungen überschrieben werden?", "Überschreiben", "Abbrechen"):
+            return
+        saved = profiles.save(dialog.edit.text(), self.settings(), old.id if old else "")
+        self.profile_id = saved.id
+        self.profile_button.setText(f"Gespeichert als „{saved.name}“")
+
+
+class NameDialog(Dialog):
+    def __init__(self, parent, title: str, hint: str):
+        super().__init__(parent, title, 440)
+        self.edit = QLineEdit(placeholderText=hint, maxLength=60)
+        ok = button("Speichern", self.accept, True)
+        ok.setEnabled(False)
+        self.edit.textChanged.connect(lambda text: ok.setEnabled(bool(text.strip())))
+        self.box.addWidget(self.edit)
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), ok))
+
+
+class ProfilesDialog(Dialog):
+    """Bearbeitungsprofile anlegen, ändern, löschen und weitergeben."""
+
+    def __init__(self, parent):
+        super().__init__(parent, "Bearbeitungsprofile", 700)
+        self.box.addWidget(label("Ein Profil speichert Einstellungen, keine Namen oder Patientendaten. Änderst du ein Profil, "
+                                 "behalten Projekte ihre Einstellungen, bis du es dort neu anwendest.", "info"))
+        self.list = QListWidget()
+        self.list.setMinimumHeight(210)
+        self.list.itemSelectionChanged.connect(self._update)
+        self.list.itemDoubleClicked.connect(lambda _: self.edit())
+        self.box.addWidget(self.list, 1)
+        self.edit_button = button("Bearbeiten …", self.edit)
+        self.delete_button = button("Löschen", self.delete)
+        self.export_button = button("Exportieren …", self.export)
+        self.box.addLayout(row(button("Neues Profil …", self.new), self.edit_button, self.delete_button, None))
+        self.box.addLayout(row(self.export_button, button("Importieren …", self.load_file), None,
+                               button("Schließen", self.accept, True)))
+        self.fill()
+
+    def fill(self, select: str = "") -> None:
+        self.list.clear()
+        for r, p in enumerate(profiles.load()):
+            add_row(self.list, NameRow(p.name, "", p.settings.summary()), p.id)
+            if p.id == select:
+                self.list.setCurrentRow(r)
+        self._update()
+
+    def current(self) -> profiles.Profile | None:
+        items = self.list.selectedItems()
+        return profiles.get(items[0].data(Qt.ItemDataRole.UserRole)) if items else None
+
+    def _update(self) -> None:
+        for item in (self.edit_button, self.delete_button, self.export_button):
+            item.setEnabled(bool(self.list.selectedItems()))
+
+    def new(self) -> None:
+        dialog = OptionsDialog(self, Settings(), "")
+        if dialog.exec():
+            self.fill(dialog.profile_id)
+
+    def edit(self) -> None:
+        if p := self.current():
+            dialog = OptionsDialog(self, p.settings, p.name, p.id)
+            if dialog.exec():
+                self.fill(p.id)
+
+    def delete(self) -> None:
+        p = self.current()
+        if p and ask(self, "Profil löschen", f"Soll das Profil „{p.name}“ gelöscht werden? Projekte behalten ihre Einstellungen.",
+                     "Löschen", "Abbrechen"):
+            profiles.delete(p.id)
+            self.fill()
+
+    def export(self) -> None:
+        if p := self.current():
+            safe = re.sub(r'[\\/:*?"<>|]', "_", p.name)
+            name, _ = QFileDialog.getSaveFileName(self, "Profil exportieren", f"{safe}{profiles.SUFFIX}",
+                                                  f"Bearbeitungsprofil (*{profiles.SUFFIX})")
+            if name:
+                try:
+                    profiles.export(p, Path(name if name.endswith(profiles.SUFFIX) else name + profiles.SUFFIX))
+                except OSError as e:
+                    QMessageBox.warning(self, "Profil exportieren", f"Das Profil konnte nicht gespeichert werden: {e.strerror}")
+
+    def load_file(self) -> None:
+        name, _ = QFileDialog.getOpenFileName(self, "Profil importieren", "", f"Bearbeitungsprofil (*{profiles.SUFFIX})")
+        if not name:
+            return
+        try:
+            p = profiles.read_file(Path(name))
+        except profiles.ProfileError as e:
+            QMessageBox.warning(self, "Profil importieren", str(e))
+            return
+        old = profiles.get(p.id) or profiles.by_name(p.name)
+        if old is None:
+            saved = profiles.save(p.name, p.settings, p.id)
+        elif old.settings == p.settings or ask(
+                self, "Profil importieren", f"Das Profil „{old.name}“ gibt es schon mit anderen Einstellungen.\n\n"
+                f"Bisher: {old.settings.summary()}\nNeu: {p.settings.summary()}", "Ersetzen", "Beide behalten"):
+            saved = profiles.save(old.name, p.settings, old.id)
+        else:
+            saved = profiles.save(profiles.free_name(p.name), p.settings)
+        self.fill(saved.id)
 
 
 class NewProjectDialog(Dialog):
@@ -261,14 +403,22 @@ class NewProjectDialog(Dialog):
         self.pw2 = QLineEdit(echoMode=QLineEdit.EchoMode.Password)
         self.style_box = style_combo()
         self.address_box = address_combo()
+        self.profile_box = QComboBox()
+        self.profile_box.addItem("Ohne Profil", "")
+        for p in profiles.load():
+            self.profile_box.addItem(p.name, p.id)
+            self.profile_box.setItemData(self.profile_box.count() - 1, p.settings.summary(), Qt.ItemDataRole.ToolTipRole)
+        self.profile_box.currentIndexChanged.connect(lambda _: self._profile_chosen())
         self.error = label("", "warntext")
         self.error.hide()
         form = QFormLayout()
         form.setSpacing(12)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        for text, field in (("Projektname", self.name), ("Passwort", self.pw1),
-                            ("Passwort wiederholen", self.pw2), ("Pseudonyme", self.style_box),
-                            ("Adressen", self.address_box)):
+        fields = [("Projektname", self.name), ("Passwort", self.pw1), ("Passwort wiederholen", self.pw2),
+                  ("Pseudonyme", self.style_box), ("Adressen", self.address_box)]
+        if self.profile_box.count() > 1:
+            fields.insert(3, ("Profil", self.profile_box))
+        for text, field in fields:
             caption = label(text, wrap=False)
             caption.setMinimumHeight(42)
             caption.setBuddy(field)
@@ -276,9 +426,22 @@ class NewProjectDialog(Dialog):
         self.box.addLayout(form)
         self.box.addWidget(label("Bewahre das Passwort sicher auf. Ohne Passwort lassen sich die echten Namen "
                                  "nicht wiederherstellen, auch nicht vom Entwickler.", "warn"))
-        self.box.addWidget(label("Geburtsdaten, Telefon- und Versichertennummern stellst du später unter „Optionen“ ein.", "small"))
+        self.note = label("", "small")
+        self.box.addWidget(self.note)
+        self._profile_chosen()
         self.box.addWidget(self.error)
         self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Anlegen", self.check, True)))
+
+    def _profile_chosen(self) -> None:
+        """Das Profil legt alles fest, die einzelnen Felder zeigen es nur an."""
+        profile = profiles.get(self.profile_box.currentData())
+        for box in (self.style_box, self.address_box):
+            box.setEnabled(profile is None)
+        self.note.setText(profile.settings.summary() if profile else
+                          "Geburtsdaten, Telefon- und Versichertennummern stellst du später unter „Optionen“ ein.")
+        if profile:
+            self.style_box.setCurrentIndex(self.style_box.findData(profile.settings.style))
+            self.address_box.setCurrentIndex(self.address_box.findData(profile.settings.address_mode))
 
     def check(self) -> None:
         name = self.name.text().strip()

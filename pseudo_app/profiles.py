@@ -1,0 +1,157 @@
+"""Bearbeitungsprofile: benannte Vorlagen für die Optionen eines Projekts.
+
+Ein Profil enthält nur Einstellungen, nie Namen oder andere Angaben aus Dokumenten. Es liegt
+deshalb unverschlüsselt im Programmordner und darf weitergegeben werden.
+"""
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from . import address, details
+from .project import STYLE_CODE, STYLE_FAKE, Project, data_dir
+
+SUFFIX = ".pseudoprofil"
+_FORMAT = "pseudonymisierer-profil"
+
+
+class ProfileError(Exception):
+    """Fehler mit verständlicher Meldung."""
+
+
+@dataclass
+class Settings:
+    """Alles, was unter „Optionen“ eingestellt wird."""
+    style: str = STYLE_CODE
+    address_mode: str = address.KEEP
+    birth: str = details.KEEP
+    phone: str = details.KEEP
+    insurance: str = details.KEEP
+    strip_metadata: bool = False
+
+    @classmethod
+    def of(cls, project: Project) -> "Settings":
+        return cls(project.style, project.address_mode, *(project.detail_modes.get(k, details.KEEP) for k in details.KINDS),
+                   project.strip_metadata)
+
+    def apply(self, project: Project) -> None:
+        project.style, project.address_mode = self.style, self.address_mode
+        project.detail_modes = {k: getattr(self, k) for k in details.KINDS}
+        project.strip_metadata = self.strip_metadata
+
+    @classmethod
+    def checked(cls, data: object) -> "Settings":
+        """Aus einer Datei: nur bekannte Werte annehmen."""
+        modes = {details.KEEP, details.CODE, details.BLACK}
+        allowed = {"style": {STYLE_CODE, STYLE_FAKE}, "address_mode": modes, "birth": modes | {details.YEAR},
+                   "phone": modes, "insurance": modes, "strip_metadata": {True, False}}
+        if not isinstance(data, dict):
+            raise ProfileError("Die Datei enthält keine gültigen Einstellungen.")
+        for key, value in data.items():
+            if key not in allowed or not isinstance(value, (str, bool)) or value not in allowed[key]:
+                raise ProfileError("Das Profil enthält unbekannte Einstellungen. Vielleicht stammt es aus einer neueren Version.")
+        return cls(**data)
+
+    def summary(self) -> str:
+        """Kurze Beschreibung für Listen und Hinweise."""
+        verb = {details.CODE: "pseudonymisieren", details.BLACK: "schwärzen", details.YEAR: "nur Jahr"}
+        parts = ["Namen als Nummern" if self.style == STYLE_CODE else "Namen als Ersatznamen"]
+        for title, mode in [("Adressen", self.address_mode)] + [(details.TITLES[k], getattr(self, k)) for k in details.KINDS]:
+            if mode in verb:
+                parts.append(f"{title} {verb[mode]}")
+        if self.strip_metadata:
+            parts.append("Metadaten entfernen")
+        return ", ".join(parts)
+
+
+@dataclass
+class Profile:
+    id: str
+    name: str
+    settings: Settings
+
+
+def _path() -> Path:
+    return data_dir() / "profile.json"
+
+
+def _read(data: object) -> Profile:
+    if not isinstance(data, dict) or not isinstance(data.get("name"), str) or not isinstance(data.get("id"), str) \
+            or not data["name"].strip():
+        raise ProfileError("Das ist keine gültige Profildatei.")
+    return Profile(data["id"][:64], data["name"].strip()[:60], Settings.checked(data.get("settings")))
+
+
+def load() -> list[Profile]:
+    path = _path()
+    if not path.exists():
+        return []
+    try:
+        found = [_read(p) for p in json.loads(path.read_text("utf-8"))]
+    except (ValueError, TypeError, ProfileError):
+        os.replace(path, path.with_suffix(".defekt"))       # aufheben statt überschreiben
+        return []
+    return sorted(found, key=lambda p: p.name.casefold())
+
+
+def _store(profiles: list[Profile]) -> None:
+    tmp = _path().with_suffix(".tmp")
+    tmp.write_text(json.dumps([asdict(p) for p in profiles], ensure_ascii=False, indent=1), "utf-8")
+    os.replace(tmp, _path())
+
+
+def get(profile_id: str) -> Profile | None:
+    return next((p for p in load() if p.id == profile_id), None)
+
+
+def by_name(name: str) -> Profile | None:
+    return next((p for p in load() if p.name.casefold() == name.strip().casefold()), None)
+
+
+def free_name(name: str) -> str:
+    result, n = name, 2
+    while by_name(result):
+        result, n = f"{name} ({n})", n + 1
+    return result
+
+
+def save(name: str, settings: Settings, profile_id: str = "") -> Profile:
+    """Neu anlegen oder, mit `profile_id`, ein bestehendes Profil ändern."""
+    name = name.strip()
+    if not name:
+        raise ProfileError("Bitte einen Namen eingeben.")
+    other = by_name(name)
+    if other and other.id != profile_id:
+        raise ProfileError("Ein Profil mit diesem Namen gibt es schon.")
+    profile = Profile(profile_id or uuid.uuid4().hex, name, settings)
+    _store([p for p in load() if p.id != profile.id] + [profile])
+    return profile
+
+
+def delete(profile_id: str) -> None:
+    _store([p for p in load() if p.id != profile_id])
+
+
+def export(profile: Profile, path: Path) -> None:
+    path.write_text(json.dumps({"format": _FORMAT, "version": 1, **asdict(profile)}, ensure_ascii=False, indent=1), "utf-8")
+
+
+def read_file(path: Path) -> Profile:
+    try:
+        if path.stat().st_size > 100_000:
+            raise ProfileError("Das ist keine gültige Profildatei.")
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as e:
+        raise ProfileError("Die Datei konnte nicht gelesen werden.") from e
+    if not isinstance(data, dict) or data.get("format") != _FORMAT:
+        raise ProfileError("Das ist keine Profildatei des Pseudonymisierers.")
+    return _read(data)
+
+
+def state(project: Project) -> tuple[Profile | None, bool]:
+    """Angewendetes Profil und ob das Projekt inzwischen davon abweicht."""
+    profile = get(project.profile) if project.profile else None
+    return profile, profile is not None and profile.settings != Settings.of(project)

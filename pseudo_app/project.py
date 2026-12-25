@@ -72,6 +72,7 @@ class Project:
     next_address: int = 1
     ignored_addresses: list[str] = field(default_factory=list)      # bleiben auf Wunsch stehen
     strip_metadata: bool = False    # alle Dokumenteigenschaften entfernen, nicht nur Autor und Firma
+    profile: str = ""               # Kennung des zuletzt angewendeten Bearbeitungsprofils
     detail_modes: dict[str, str] = field(default_factory=dict)      # Geburtsdaten, Telefon, Versicherung
     details: list[Detail] = field(default_factory=list)
     ignored_details: list[str] = field(default_factory=list)

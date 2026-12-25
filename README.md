@@ -42,6 +42,9 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
   In Excel wird aus einem wiederhergestellten Geburtsdatum Text statt eines Datumswerts.
 - Autor, „zuletzt gespeichert von“ und Firma werden immer entfernt. Unter „Optionen“ lassen sich sämtliche Metadaten
   entfernen: Titel, Schlagwörter, Zeiten, eigene Eigenschaften, Bearbeitungsspuren und Fotodaten (EXIF).
+- Bearbeitungsprofile speichern alle Einstellungen aus „Optionen“ unter einem Namen und lassen sich in jedem Projekt anwenden,
+  exportieren und importieren. Sie enthalten nie Daten aus Dokumenten. Ein geändertes Profil wirkt erst, wenn es neu
+  angewendet wird.
 - Medizinische Fachbegriffe („Clexane“, „Morbus Crohn“, „Weber nicht lateralisiert“) werden nicht als Name
   vorgeschlagen, sondern auf der Seite „Vorschläge prüfen“ gesammelt angezeigt. Die Wortliste stammt aus Wikidata (CC0)
   und lässt sich mit `werkzeug_medizin.py` neu bauen.
