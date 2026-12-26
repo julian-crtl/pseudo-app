@@ -19,6 +19,8 @@ import threading
 import time
 from pathlib import Path
 
+from .project import data_dir
+
 MODEL = "qwen3.5-9b-00001-of-00003.gguf"         # die übrigen Teile findet llama.cpp selbst
 NEED_TOTAL, NEED_FREE = 15 * 2 ** 30, 5 * 2 ** 30
 START_LIMIT, ASK_LIMIT = 240, 240               # Sekunden
@@ -26,13 +28,15 @@ BUDGET = 900                                    # so lange darf das Modell je Du
 
 
 def _model() -> Path:
-    base = os.environ.get("PSEUDO_LLM") or (Path(sys.executable).parent / "sprachmodell" if getattr(sys, "frozen", False) else "")
-    return Path(base) / MODEL
+    """Unter Windows neben der App; beim Entwickeln (Mac) im lokalen Programmordner."""
+    folder = Path(sys.executable).parent if getattr(sys, "frozen", False) else data_dir()
+    return Path(os.environ.get("PSEUDO_LLM") or folder / "sprachmodell") / MODEL
 
 
 def _server() -> Path:
-    base = os.environ.get("PSEUDO_LLAMA") or Path(__file__).parent / "daten" / "llama"
-    return Path(base) / ("llama-server.exe" if sys.platform == "win32" else "llama-server")
+    if sys.platform == "win32":
+        return Path(os.environ.get("PSEUDO_LLAMA") or Path(__file__).parent / "daten" / "llama") / "llama-server.exe"
+    return Path(os.environ.get("PSEUDO_LLAMA") or data_dir() / "llama") / "llama-server"
 
 
 def memory() -> tuple[int, int]:
