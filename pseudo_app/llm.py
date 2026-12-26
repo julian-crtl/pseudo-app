@@ -158,7 +158,7 @@ class Assistant:
                 self.used += time.monotonic() - begin
 
     def stop(self) -> None:
-        """Arbeitsspeicher freigeben."""
+        """Arbeitsspeicher freigeben; eine laufende Frage bricht dabei ab."""
         process, self.process = self.process, None
         if process and process.poll() is None:
             process.kill()

@@ -14,6 +14,7 @@ import numpy as np
 import pymupdf
 
 from . import address, metadata
+from .lexicon import SURNAMES
 from .blocks import Block, Span
 from .tables import classify_header, name_cells
 
@@ -236,6 +237,21 @@ class _Group:
                     out.append(Block(part, len(out), text, *kind, boxes=boxes, ocr=self.ocr))
 
 
+_LONG = str.maketrans("āĀēĒīĪōŌūŪãÃõÕũŨ", "äÄeEiIöÖüÜäÄöÖüÜ")
+
+
+def _umlauts(line: _Line) -> None:
+    """Bei schwachen Scans liest die Texterkennung "Kāufer" oder "Mũller": Umlautpunkte wirken wie ein Strich."""
+    from .detect import model
+    known = lambda w: model().vocab.has_vector(w) or model().vocab.has_vector(w.lower()) or w.lower() in SURNAMES
+    for word in re.finditer(r"[^\W\d_]+", line.text):
+        old, new = word.group(), word.group().translate(_LONG)
+        if new != old and (known(new) or not known(old) and not re.search("[ãõũ]", old, re.I)):     # "João" bleibt
+            for i, c in enumerate(new, word.start()):
+                line.chars[i] = (c, line.chars[i][1])
+    line.text = "".join(c for c, _ in line.chars)
+
+
 def _ocr(page, clip) -> _Group | None:
     """Text aus dem Seitenbild lesen. Liegt das Blatt quer, wird gedreht gelesen."""
     from .detect import readable
@@ -250,7 +266,10 @@ def _ocr(page, clip) -> _Group | None:
         clean, grey = _denoised(pix)
         data = clean.pdfocr_tobytes(language="Latin", tessdata=str(OCR_DATA))
         with pymupdf.open("pdf", data) as doc:
-            group = _Group(_text_blocks(doc[0]), doc[0].rect.width, back, angle)
+            lines = _text_blocks(doc[0])
+            for line in (l for b in lines for l in b):
+                _umlauts(line)
+            group = _Group(lines, doc[0].rect.width, back, angle)
         group.quality = readable(group.text)
         if best is None or (group.quality or 0) > (best.quality or 0):
             best, best_grey = group, grey

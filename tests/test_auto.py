@@ -1,5 +1,7 @@
 """Automatischer Ablauf: ein Klick, angehalten wird nur bei Unsicherheit."""
 import csv
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -34,7 +36,7 @@ def start(window, tmp_path, monkeypatch):       # noqa: F811
         return out
     page = lambda: ui.PAGES[w.stack.currentIndex()]
     visited = []
-    w.stack.currentChanged.connect(lambda i: visited.append(ui.PAGES[i]))
+    w.stack.currentChanged.connect(lambda i: visited.append(ui.PAGES[i]) if ui.PAGES[i] != "work" else None)
     go.page, go.visited = page, visited
     return app, w, go
 
@@ -141,6 +143,79 @@ def test_cancelled_folder_loses_nothing(start, tmp_path, monkeypatch):
     w.store.project.target_dir = ""
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: "")
     w.add_paths([make(tmp_path / "a.xlsx", [["Name"], [NAMES[0]]])])
+    w.analyze()                                             # der Ordner wird vorher gefragt: nichts gestartet
+    assert go.page() == "files" and not w.running
+
+
+class Slow(Stub):
+    """Braucht für jede Antwort so lange, bis der Test sie freigibt."""
+
+    def __init__(self):
+        super().__init__({"Betreuung": "full"})
+        self.gate, self.asked = threading.Event(), threading.Event()
+
+    def ask(self, *a, **k):
+        self.asked.set()
+        assert self.gate.wait(20)
+        return super().ask(*a, **k)
+
+    def fresh(self): ...
+
+    def stop(self):
+        self.gate.set()
+
+
+def test_work_page_stays_until_done_and_can_be_cancelled(start, tmp_path, monkeypatch):
+    """Früher verschwand die Anzeige nach dem Einlesen, obwohl das große Modell noch rechnete."""
+    app, w, go = start
+    slow = Slow()
+    monkeypatch.setattr(assist, "assistant", slow)
+    monkeypatch.setattr(ui, "assistant", slow)
+    w.add_paths([make(tmp_path / "plan.xlsx", [["Betreuung", "Name"]] + [[n, NAMES[0]] for n in NAMES])])
     w.analyze()
-    wait_for(app, lambda: go.page() == "review")
-    assert w.review.rowCount() == 1
+    wait_for(app, slow.asked.is_set)
+    for _ in range(40):
+        app.processEvents()
+        time.sleep(0.01)
+    assert go.page() == "work" and w.running and w.work_step == ui.UNDERSTAND and "arbeitet" in w.windowTitle()
+    assert w.work_bar.maximum() == 0 and "Tabelle 1 von 1" in w.work_detail.text() and "Läuft seit" in w.work_time.text()
+    assert w.shield.isHidden() and w.cancel_button.isEnabled()
+    shot(w, "32_arbeitet")
+    w.cancel_button.click()
+    wait_for(app, lambda: go.page() == "files")
+    assert "Abgebrochen" in w.files_info.text() and not list((tmp_path / "aus").iterdir()) and not w.running
+    assert w.windowTitle() == ui.APP_NAME and not w.store.project.persons
+    shot(w, "33_abgebrochen")
+    w.analyze()                                             # danach geht es ganz normal wieder
+    wait_for(app, lambda: go.page() == "result")
+    assert w.result_title.text() == "Fertig: 1 Datei pseudonymisiert" and "Abgebrochen" not in w.notice
+
+
+def test_failure_is_reported(start, tmp_path):
+    app, w, go = start
+    bad = tmp_path / "kaputt.xlsx"
+    bad.write_bytes(b"nichts")
+    go(bad)
+    assert w.result_title.text() == "Nicht geklappt: Die Datei wurde nicht pseudonymisiert"
+    w.show_files()
+    go(make(tmp_path / "gut.xlsx", [["Name"], [NAMES[0]]]))
+    assert w.result_title.text() == "Fertig: 1 von 2 Dateien pseudonymisiert"
+
+
+def test_wrong_bar_is_removed_with_one_click(start, monkeypatch):
+    """„Kein Name“ in der PDF-Ansicht gibt das Wort überall frei und merkt es sich."""
+    app, w, go = start
+    go(TESTDATEN / "08_scan.pdf")
+    assert go.page() == "preview"
+    texts = {t for _, t, _ in w.page_view.bars}
+    code = next(t for t in sorted(texts) if w._review_rows(t))
+    shot(w, "34_kein_name")
+    w._no_name(code)
+    for _ in range(5):
+        app.processEvents()
+    wait_for(app, lambda: go.page() == "preview" and not w.running)
+    assert code not in {t for _, t, _ in w.page_view.bars} and len(texts) > 1
+    assert not w.store.project.ignored
+    w.export()
+    wait_for(app, lambda: go.page() == "result")
+    assert w.store.project.ignored

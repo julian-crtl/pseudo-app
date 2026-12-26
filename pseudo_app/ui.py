@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +11,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QThread, QTimer, 
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLineEdit,
-    QListWidget, QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QStackedWidget,
+    QListWidget, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import __version__, address, assist, companies, details, engine, history, llm, pdf, profiles, theme
@@ -27,7 +28,9 @@ from .widgets import (Dialog,
 APP_NAME = "Pseudonymisierer"
 OTHER_PERSON = "Eine andere Person"
 IS_PERSON, IS_COMPANY = "Ist ein Mensch", "Ist eine Firma"
-PAGES = ["start", "files", "columns", "questions", "review", "preview", "result"]
+PAGES = ["start", "files", "columns", "questions", "review", "preview", "result", "work"]
+STEPS = ["Dateien lesen", "Spalten und Inhalte verstehen", "Namen und Firmen suchen", "Kopien speichern"]
+READ, UNDERSTAND, SEARCH, SAVE = range(4)
 KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (SWAPPED, "Nachname Vorname"), (FIRST, "Vorname"), (LAST, "Nachname"),
          (COMPANY, "Firma"), (TEXT, "Text mit Namen"), (REMOVE, "Inhalt entfernen")]
 FILE_FILTER = "Excel, CSV, Word und PDF (*.xlsx *.xls *.csv *.docx *.doc *.pdf)"
@@ -44,19 +47,45 @@ class Point:
     category: str
 
 
+class Cancelled(BaseException):
+    """Vom Nutzer abgebrochen. Kein `Exception`, damit es niemand unterwegs als Dateifehler abfängt."""
+
+
 class Worker(QThread):
     done = Signal(object)
     failed = Signal(str)
+    stopped = Signal()
     progress = Signal(int)
     status = Signal(str)
+    step = Signal(int)
 
     def __init__(self, parent: QObject, job):
         super().__init__(parent)
         self._job = job
+        self.cancelled = False
+
+    def _check(self) -> None:
+        if self.cancelled:
+            raise Cancelled
+
+    def advance(self, count: int) -> None:
+        self._check()
+        self.progress.emit(count)
+
+    def say(self, text: str) -> None:
+        self._check()
+        self.status.emit(text)
+
+    def enter(self, step: int) -> None:
+        self._check()
+        self.step.emit(step)
 
     def run(self) -> None:
         try:
-            result = self._job(self.progress.emit)
+            result = self._job(self.advance)
+            self._check()
+        except Cancelled:
+            self.stopped.emit()
         except Exception as e:                          # nie ohne Meldung abstürzen
             self.failed.emit(f"{type(e).__name__}: {e}")
         else:
@@ -119,7 +148,10 @@ class MainWindow(QMainWindow):
         self.base = None                        # Projektstand vor dem letzten Speichern, solange Entscheidungen geändert werden
         self.scanning = self.scan_again = False
         self.states: dict[str, str] = {}
-        self.busy: QProgressDialog | None = None
+        self.running = False                    # Arbeit im Hintergrund
+        self.folder_choice: Path | None = None  # vor dem Start gewählter Zielordner
+        self.notice = ""                        # Hinweis über der Dateiliste, z. B. nach dem Abbrechen
+        self.return_to = 0                      # PDF-Seite, die nach einer Korrektur wieder gezeigt wird
         self.stack = QStackedWidget()
         center = QWidget()
         center.setObjectName("page")
@@ -130,8 +162,11 @@ class MainWindow(QMainWindow):
         box.addWidget(self.stack, 1)
         self.setCentralWidget(center)
         for build in (self._build_start, self._build_files, self._build_columns,
-                      self._build_questions, self._build_review, self._build_preview, self._build_result):
+                      self._build_questions, self._build_review, self._build_preview, self._build_result, self._build_work):
             self.stack.addWidget(build())
+        self.shield = QWidget(center)           # fängt Klicks ab, solange gearbeitet wird
+        self.shield.setCursor(Qt.CursorShape.BusyCursor)
+        self.shield.hide()
         self._fit()
         self.show_start()
 
@@ -168,6 +203,7 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, "bar_side"):
             self._fit()
+            self.shield.setGeometry(self.shield.parentWidget().rect())
 
     def changeEvent(self, event) -> None:
         """Zurück im Fenster: Vielleicht wurden inzwischen Dateien abgelegt oder geändert."""
@@ -182,31 +218,154 @@ class MainWindow(QMainWindow):
         self.project_box.setEnabled(page in ("start", "files", "result"))
         self._update_sidebar()
 
-    def _run(self, text: str, job, done, total: int = 0) -> None:
-        """Lange Arbeit im Hintergrund, Oberfläche bleibt bedienbar."""
-        self.busy = QProgressDialog(text, "", 0, total, self)
-        self.busy.setCancelButton(None)
-        self.busy.setWindowTitle(APP_NAME)
-        self.busy.setWindowModality(Qt.WindowModality.ApplicationModal)
-        self.busy.setMinimumDuration(300)
-        self.busy.setMinimumWidth(420)
-        worker = Worker(self, job)
+    # ---- Arbeitsanzeige
+    def _build_work(self) -> Page:
+        """Zeigt durchgehend, was gerade passiert. Bleibt stehen, bis das Ergebnis oder eine Frage kommt."""
+        page = Page("", "")
+        self.work_title, self.work_info = page.title, page.info
+        self.work_steps: list[QWidget] = []
+        self.step_box = QVBoxLayout()
+        self.step_box.setSpacing(10)
+        self.work_bar = QProgressBar()
+        self.work_bar.setTextVisible(False)
+        self.work_detail = label("", "strong")
+        self.work_time = label("", "info")
+        page.body.addSpacing(6)
+        page.body.addLayout(self.step_box)
+        page.body.addSpacing(14)
+        page.body.addWidget(self.work_bar)
+        page.body.addWidget(self.work_detail)
+        page.body.addWidget(self.work_time)
+        page.body.addStretch(1)
+        self.cancel_button = button("Abbrechen", self.cancel_work)
+        page.footer(None, self.cancel_button)
+        self.work_clock = QTimer(self)
+        self.work_clock.setInterval(1000)
+        self.work_clock.timeout.connect(self._tick)
+        self.work_delay = QTimer(self)          # kurze Schritte sollen nicht flackern
+        self.work_delay.setSingleShot(True)
+        self.work_delay.timeout.connect(self._show_work)
+        self.started, self.work_step, self.work_total = 0.0, READ, 0
+        return page
 
-        def finish() -> None:
-            if self.busy:
-                self.busy.reset()
-                self.busy.deleteLater()
-                self.busy = None
+    def _show_work(self) -> None:
+        if self.running:
+            self.before_work = self.before_work or PAGES[self.stack.currentIndex()]
+            self._go("work")
+            self.shield.hide()                  # hier gibt es nur „Abbrechen“
 
-        if total:
-            worker.progress.connect(self.busy.setValue)
-        worker.status.connect(self.busy.setLabelText)
-        self.worker = worker
-        worker.done.connect(lambda result: (finish(), done(result)))
-        worker.failed.connect(lambda msg: (finish(), QMessageBox.critical(
-            self, "Fehler", f"Das hat leider nicht geklappt.\n\n{msg}")))
+    def _set_step(self, step: int) -> None:
+        self.work_step = step
+        names = ["Dateien lesen", "Echte Namen einsetzen"] if self.restoring else STEPS
+        while self.step_box.count():
+            old = self.step_box.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
+        for n, name in enumerate(names):
+            state = "✓" if n < step else "●" if n == step else "○"
+            line = label(f"{state}   {name}", "strong" if n == step else "info", wrap=False)
+            line.setAccessibleName(f"{name}: {'erledigt' if n < step else 'läuft gerade' if n == step else 'kommt noch'}")
+            if n == step:
+                line.setStyleSheet(f"color: {theme.ACCENT};")
+            self.step_box.addWidget(line)
+
+    def _tick(self) -> None:
+        seconds = int(time.monotonic() - self.started)
+        self.work_time.setText(f"Läuft seit {seconds // 60}:{seconds % 60:02d} Minuten. Je nach PC kann das einige Minuten dauern, "
+                               "du kannst das Fenster solange minimieren.")
+
+    def _advance(self, count: int) -> None:
+        """Nach der letzten Datei wird oft noch gerechnet: Der Balken läuft dann einfach weiter."""
+        if count < self.work_total:
+            self.work_bar.setRange(0, self.work_total)
+            self.work_bar.setValue(count)
+            self.work_detail.setText(f"Datei {count + 1} von {self.work_total}")
+        else:
+            self.work_bar.setRange(0, 0)
+
+    def cancel_work(self) -> None:
+        self.worker.cancelled = True
+        self.cancel_button.setEnabled(False)
+        self.work_detail.setText("Wird abgebrochen …")
+        assistant.stop()                        # beendet eine laufende Frage sofort
+
+    def _run(self, text: str, job, done, total: int = 0, step: int | None = None) -> None:
+        """Lange Arbeit im Hintergrund. `step`: Schritt der Anzeige, None = kurze Zwischenrechnung."""
+        if not self.running and step == READ:
+            self.started = time.monotonic()
+        elif not self.started:
+            self.started = time.monotonic()
+        self.running, self.work_total = True, total
+        self.before_work = getattr(self, "before_work", "") if PAGES[self.stack.currentIndex()] == "work" else ""
+        self.work_title.setText("Echte Namen werden eingesetzt" if self.restoring else
+                                "Datei wird pseudonymisiert" if len(self.paths) == 1 else f"{len(self.paths)} Dateien werden pseudonymisiert")
+        self.work_info.setText(", ".join(p.name for p, _ in self.paths[:3]) + (f" und {len(self.paths) - 3} weitere" if len(self.paths) > 3 else ""))
+        self.setWindowTitle(f"{APP_NAME} – arbeitet …")
+        self._set_step(self.work_step if step is None else step)
+        self.work_detail.setText(text)
+        self.work_bar.setRange(0, total)
+        self.work_bar.setValue(0)
+        saving = step == SAVE or self.restoring and step == UNDERSTAND
+        self.cancel_button.setVisible(not saving)       # halb gespeicherte Kopien soll es nicht geben
+        self.cancel_button.setEnabled(True)
+        self._tick()
+        self.work_clock.start()
+        self.shield.setGeometry(self.shield.parentWidget().rect())
+        self.shield.show()
+        self.shield.raise_()
+        if step is None or self.stack.currentIndex() == PAGES.index("work"):
+            self.work_delay.start(300)
+        else:
+            self._show_work()
+        self.worker = worker = Worker(self, job)
+
+        def finish(then) -> None:
+            self.running = False
+            self.work_delay.stop()
+            self.shield.hide()
+            then()
+            if self.running:                    # es geht gleich mit dem nächsten Schritt weiter
+                return
+            self.work_clock.stop()
+            self.started = 0.0
+            self.setWindowTitle(APP_NAME)
+            if PAGES[self.stack.currentIndex()] == "work":      # `then` hat keine neue Seite gezeigt
+                self._go(self.before_work or "files")
+            if not self.isActiveWindow():
+                QApplication.alert(self)        # blinkt in der Taskleiste
+
+        def broken(message: str) -> None:
+            self._stopped("Abgebrochen, weil ein Fehler aufgetreten ist. Es wurden keine Kopien gespeichert.")
+            QMessageBox.critical(self, "Fehler", f"Das hat leider nicht geklappt.\n\n{message}")
+
+        worker.progress.connect(self._advance)
+        worker.status.connect(self.work_detail.setText)
+        worker.step.connect(self._set_step)
+        worker.done.connect(lambda result: finish(lambda: done(result)))
+        worker.stopped.connect(lambda: finish(lambda: self._stopped("Abgebrochen. Es wurden keine Kopien gespeichert.")))
+        worker.failed.connect(lambda message: finish(lambda: broken(message)))
         worker.finished.connect(worker.deleteLater)
         worker.start()
+
+    def _stopped(self, notice: str) -> None:
+        assistant.stop()
+        self.notice = notice
+        self.show_files()
+
+    def closeEvent(self, event) -> None:
+        if self.running and self.isVisible():
+            if self.cancel_button.isHidden():
+                self.worker.wait()              # Speichern noch zu Ende bringen
+            elif ask(self, "Noch nicht fertig", "Es wird gerade noch gearbeitet. Wirklich abbrechen und schließen?", "Abbrechen und schließen",
+                     "Weiterarbeiten"):
+                if self.running:
+                    self.cancel_work()
+                    self.worker.wait(30000)
+            else:
+                event.ignore()
+                return
+        assistant.stop()
+        super().closeEvent(event)
 
     # ---- Projektleiste ---------------------------------------------------
     def _build_sidebar(self) -> QFrame:
@@ -624,7 +783,9 @@ class MainWindow(QMainWindow):
         self._fit_drop()
         done = sum(1 for s in self.states.values() if s == history.DONE)
         people = len(self.store.project.persons)
-        self.files_info.setText(
+        self.files_info.setObjectName("warntext" if self.notice else "info")
+        self.files_info.setStyleSheet(f"color: {theme.WARN};" if self.notice else "")
+        self.files_info.setText(self.notice or
             f"{done} von {len(records)} Dateien fertig, {people} bekannte Personen" if records else
             "Lege einen Quellordner fest oder ziehe Excel-, CSV-, Word- oder PDF-Dateien in das Feld. "
             "Die Originale werden nie verändert.")
@@ -697,6 +858,7 @@ class MainWindow(QMainWindow):
 
     def edit_again(self) -> None:
         entry = self.store.project.files[self._selected()[0]]
+        self.folder_choice = None
         self._read_files([(Path(entry.source), Path(entry.relative))], restoring=False, auto=False)
 
     def open_copy(self) -> None:
@@ -744,6 +906,7 @@ class MainWindow(QMainWindow):
     def restore_files(self) -> None:
         dialog = RestoreDialog(self)
         if dialog.exec():
+            self.folder_choice = None
             self._read_files(dialog.paths, restoring=True)
 
     def pick_files(self) -> None:
@@ -793,26 +956,35 @@ class MainWindow(QMainWindow):
     def analyze(self, auto: bool = True) -> None:
         """`auto`: nur anhalten, wenn etwas unklar ist; sonst Seite für Seite."""
         records = [self.store.project.files[k] for k in self._chosen()]
+        self.folder_choice, self.restoring, self.paths = None, False, [(Path(r.source), Path(r.relative)) for r in records]
+        if auto:                                # erst der Ordner, dann läuft alles ohne Unterbrechung durch
+            self.folder_choice = self._choose_folder()
+            if not self.folder_choice:
+                return
         self._read_files([(Path(r.source), Path(r.relative)) for r in records], restoring=False, auto=auto)
 
     def _read_files(self, paths: list[tuple[Path, Path]], restoring: bool, auto: bool = True) -> None:
         self.paths, self.restoring, self.auto, self.base = paths, restoring, auto and not restoring, None
+        self.notice, self.return_to = "", 0
         project = self.store.project
         assistant.fresh()
 
         def job(progress):
             files, errors = [], []
+            progress(0)
             for i, (path, relative) in enumerate(paths):
                 try:
-                    files.append(engine.load(path, relative, project, self.worker.status.emit))
+                    files.append(engine.load(path, relative, project, self.worker.say))
                 except engine.FileProblem as e:
                     errors.append(engine.FileResult(path, error=str(e)))
                 progress(i + 1)
             if not restoring:
-                assist.judge(files, project, self.worker.status.emit)
+                self.worker.enter(UNDERSTAND)
+                self.worker.say("Inhalte werden geprüft …")
+                assist.judge(files, project, self.worker.say)
             return files, errors
 
-        self._run("Dateien werden gelesen …", job, self._analyzed, len(paths))
+        self._run("Dateien werden gelesen …", job, self._analyzed, len(paths), READ)
 
     def _analyzed(self, result) -> None:
         self.files, self.load_errors = result
@@ -942,11 +1114,11 @@ class MainWindow(QMainWindow):
         project = self.work
 
         def job(_):
-            scan = engine.Scan(self.files, project)
-            scan.ask_model(self.worker.status.emit)
+            scan = engine.Scan(self.files, project, status=lambda text: self.worker.say(text))      # überlebt diesen Arbeiter
+            scan.ask_model(self.worker.say)
             return scan
 
-        self._run("Namen werden gesucht …", job, self._searched)
+        self._run("Namen werden gesucht …", job, self._searched, step=SEARCH)
 
     def _searched(self, scan: engine.Scan) -> None:
         self.scan = scan
@@ -1559,6 +1731,7 @@ class MainWindow(QMainWindow):
     def show_preview(self) -> None:
         project, skip = self.resolver.project, self._unchecked()
         self.preview_pages, self.preview_at = self._pdf_pages(), 0
+        self.preview_at, self.return_to = min(self.return_to, len(self.preview_pages) - 1), 0
         self.preview_bars = {id(f): engine.preview_bars(self.scan, project, f, skip)
                              for f in self.files if f.is_pdf}
         self.names_by_label = {project.pseudonym(p.id, kind): p.display
@@ -1575,7 +1748,7 @@ class MainWindow(QMainWindow):
         self.save_button.setText(self._save_text())
         self._go("preview")
         QApplication.processEvents()            # erst jetzt steht die Breite der Arbeitsfläche fest
-        file, number = self.preview_pages[0]
+        file, number = self.preview_pages[self.preview_at]
         width = pdf.page_width(file.data, number)
         self.page_view.scale = max(0.8, min(1.8, (self.preview_area.viewport().width() - 56) / width))
         self._turn(0)
@@ -1603,13 +1776,28 @@ class MainWindow(QMainWindow):
         for text, count in Counter(t for _, t, _ in view.bars if t).items():
             note = "einmal auf dieser Seite" if count == 1 else f"{count}-mal auf dieser Seite"
             code = "geschwärzt" if text == address.BAR else text
-            add_row(self.bar_list, NameRow(self.names_by_label.get(text, text), code, note), text)
+            undo = ("Kein Name", lambda text=text: self._no_name(text)) if self._review_rows(text) else None
+            add_row(self.bar_list, NameRow(self.names_by_label.get(text, text), code, f"{code}, {note}" if undo else note, undo), text)
         for i in range(len(view.manual)):
             title = "Eigener Balken" if len(view.manual) == 1 else f"Eigener Balken {i + 1}"
             add_row(self.bar_list, NameRow(title, "", action=("Entfernen", lambda i=i: view.remove(i))), i)
             if i == view.selected:
                 self.bar_list.setCurrentRow(self.bar_list.count() - 1)
         self.bar_list.blockSignals(False)
+
+    def _review_rows(self, code: str) -> list[QTableWidgetItem]:
+        """Häkchen der Prüfseite, die zu diesem Pseudonym gehören und sich abwählen lassen."""
+        rows = [self.review.item(r, 0) for r in range(self.review.rowCount()) if self.review.item(r, 3) and self.review.item(r, 3).text() == code]
+        return [i for i in rows if i.flags() & Qt.ItemFlag.ItemIsEnabled and i.checkState() == Qt.CheckState.Checked]
+
+    def _no_name(self, code: str) -> None:
+        """Fälschlich geschwärzt: überall wieder freigeben und für das Projekt merken."""
+        for item in self._review_rows(code):
+            item.setCheckState(Qt.CheckState.Unchecked)
+        self.return_to = self.preview_at
+        self.proceed = self._keep_choices()     # unsicherer Fund: neu zuordnen, danach geht es zur Vorschau zurück
+        # Erst nach dem Klick neu aufbauen, der Knopf lebt sonst noch
+        QTimer.singleShot(0, self.compare_names if self.proceed else self.show_preview)
 
     def _bar_picked(self) -> None:
         items = self.bar_list.selectedItems()
@@ -1632,6 +1820,8 @@ class MainWindow(QMainWindow):
 
     def _choose_folder(self) -> Path | None:
         project = self.store.project
+        if self.folder_choice and self.folder_choice.is_dir():
+            return self.folder_choice
         # Dateien mit echten Namen gehören nicht ungefragt zu den pseudonymisierten Kopien
         if project.target_dir and not self.restoring:
             try:
@@ -1650,9 +1840,10 @@ class MainWindow(QMainWindow):
     def export(self) -> None:
         folder = self._choose_folder()
         if not folder:
-            if self.auto:                       # Ordnerauswahl abgebrochen: nichts verlieren
+            if self.auto:                       # Ordner inzwischen weg und keiner gewählt: nichts verlieren
                 self._go("review")
             return
+        self.folder_choice = folder
         resolver = self.resolver
         resolver.exclude(self._unchecked())
         resolver.project.last_output = str(folder)
@@ -1668,7 +1859,7 @@ class MainWindow(QMainWindow):
             return
         self._run("Kopien werden geschrieben …",
                   lambda progress: engine.pseudonymize(self.scan, resolver.project, folder, progress),
-                  lambda results: self._finished(results, folder), len(self.files))
+                  lambda results: self._finished(results, folder), len(self.files), SAVE)
 
     def _finished(self, results: list[engine.FileResult], folder: Path | None = None) -> None:
         """Stand jeder Datei im Projekt festhalten, dann Ergebnis zeigen."""
@@ -1685,7 +1876,7 @@ class MainWindow(QMainWindow):
         if folder:
             self._run("Echte Namen werden eingesetzt …",
                       lambda progress: engine.restore(self.files, self.store.project, folder, progress),
-                      lambda results: self._finished(results, folder), len(self.files))
+                      lambda results: self._finished(results, folder), len(self.files), UNDERSTAND)
 
     def _build_result(self) -> Page:
         page = Page()
@@ -1775,12 +1966,17 @@ class MainWindow(QMainWindow):
             self.result_tree.addTopLevelItem(top)
         self.result_tree.expandAll()
         self.result_tree.setColumnWidth(0, 360)
-        self.result_title.setText("Fertig" if not problems else "Fertig, bitte Hinweise ansehen")
+        good, all_ = sum(1 for r in results if not r.error), len(results)
+        what = "zurückübersetzt" if self.restoring else "pseudonymisiert"
+        self.result_title.setText(
+            f"Nicht geklappt: Keine der {all_} Dateien wurde {what}" if not good and all_ > 1 else f"Nicht geklappt: Die Datei wurde nicht {what}"
+            if not good else f"Fertig: {good} von {all_} Dateien {what}" if good < all_ else
+            f"Fertig: 1 Datei {what}" if all_ == 1 else f"Fertig: Alle {all_} Dateien {what}")
         saved = f"Gespeichert in {folder}. " if folder else ""
         project = self.store.project
         kept = [details.TITLES[k] for k in details.KINDS if project.detail_modes.get(k, details.KEEP) == details.KEEP]
         kept = (["Adressen"] if project.address_mode == address.KEEP else []) + kept + ["Diagnosen"]
-        self.result_info.setText(saved + "Sieh die Kopien vor dem Weitergeben kurz an. Stehen geblieben sind zum Beispiel: "
+        self.result_info.setText(saved + ("Bitte sieh dir die orangen Hinweise an. " if problems else "") + "Sieh die Kopien vor dem Weitergeben kurz an. Stehen geblieben sind zum Beispiel: "
                                  + ", ".join(kept) + "." if not self.restoring else "Diese Dateien enthalten wieder echte Namen.")
         self._go("result")
 

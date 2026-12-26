@@ -222,9 +222,9 @@ def remember_columns(project: Project, files: list[SourceFile]) -> None:
 class Scan:
     """Alle Namensfunde eines Durchlaufs, aus Tabellen und Dokumenten."""
 
-    def __init__(self, files: list[SourceFile], project: Project, before: "Scan | None" = None):
+    def __init__(self, files: list[SourceFile], project: Project, before: "Scan | None" = None, status=lambda text: None):
         """`before`: früherer Durchlauf derselben Dateien, dessen Entscheidungen weiter gelten."""
-        self.files, self.project = files, project
+        self.files, self.project, self._status = files, project, status
         self.mentions = Mentions()
         self.cells: list[CellHit] = []
         self.hits: list[tuple[SourceFile, Hit]] = []
@@ -369,6 +369,7 @@ class Scan:
         decided = {parse_name(s.raw).key: s for s in self.suggestions}
         self.hits, terms = [], {}
         for file in self.documents:
+            self._status(f"{file.path.name} wird durchsucht …")
             blocks = file.blocks if file.blocks is not None else [b.block for b in file.cell_blocks]
             for hit in detect.detect(blocks, known, tuple(self.extra)):
                 if hit.term:

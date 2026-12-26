@@ -28,9 +28,21 @@ none: keine Namen: Nummern, Orte, Produkte, Marken, Hersteller, Diagnosen, Medik
 _HEADER = "\nkopf: Ist die gezeigte erste Zeile eine Überschrift mit Spaltentiteln (true) oder schon ein Datensatz (false)?"
 _GROUPS = """Du ordnest Zahlungspartner und Lieferanten aus deutschen Tabellen einer Branche zu. Nutze "Firma", wenn du die Branche
 nicht sicher kennst oder es ein Mensch ist. Antworte für jede Nummer."""
-_PEOPLE = """Du prüfst Textstellen für den Datenschutz. Ist das mit » « markierte Wort hier der Name eines Menschen, über den oder mit
-dem gesprochen wird? Medizinische Begriffe, Medikamente, Orte, Firmen und nach Ärzten benannte Tests sind es nicht.
-Antworte für jede Nummer mit ja oder nein."""
+_PEOPLE = """Du prüfst Textstellen aus Verträgen, Briefen und Kontoauszügen für den Datenschutz. Was bedeutet der mit » « markierte Text
+an dieser Stelle? Antworte für jede Nummer:
+mensch: Name eines Menschen, auch nur Vorname, Nachname, Geburtsname, abgekürzt ("G. Lund") oder ausländisch; auch nach Rollen
+wie Mieter, Käufer, Kind, Patient und in Unterschriften
+tier: Name eines Tieres oder seiner Abstammung
+marke: Firma, Marke, Hersteller, Produkt, Medikament
+ort: Stadt, Straße, Gegend
+fachbegriff: Fachwort aus Recht, Medizin oder Technik, auch nach Personen benannte Tests und Krankheiten
+wort: gewöhnliches Wort, Rolle oder Überschrift, zum Beispiel Käufer, Verkäuferin, Mängel, auch falsch geschrieben"""
+_MEANING = ["mensch", "tier", "marke", "ort", "fachbegriff", "wort"]
+
+
+def _starting(status) -> None:
+    if getattr(assistant, "process", True) is None and assistant.available():
+        status("Das große Sprachmodell wird gestartet, das kann eine Minute dauern …")
 
 
 def _short(text: str, limit: int = 70) -> str:
@@ -131,6 +143,8 @@ def judge(files, project, status=lambda text: None) -> None:
     """Arten aller Spalten festlegen, die nicht schon bekannt sind."""
     tables = [(f, t) for f in files for t in f.tables]
     firms = project.company_mode not in (companies.KEEP, companies.AS_PERSON)
+    if tables:
+        _starting(status)
     for number, (file, table) in enumerate(tables, 1):
         status(f"Spalten werden verstanden: Tabelle {number} von {len(tables)}")
         name = file.path.stem if file.csv_format else f"{file.path.stem}, {table.name}"
@@ -161,6 +175,8 @@ def groups(names: list[str], status=lambda text: None) -> dict[str, str]:
     """Branche unbekannter Firmen. Ist das große Modell nicht da, bleibt es bei „Firma“."""
     out: dict[str, str] = {}
     size = 15
+    if names:
+        _starting(status)
     for at in range(0, len(names), size):
         if not assistant.available():
             break
@@ -176,17 +192,21 @@ def groups(names: list[str], status=lambda text: None) -> dict[str, str]:
 
 
 def settle(suggestions, status=lambda text: None) -> None:
-    """Zweifelhafte Namen, die sonst stehen blieben: Das große Modell liest den Satz dazu."""
-    todo = [s for s in suggestions if not s.accepted and not s.settled]
+    """Zweifelhafte Funde: Das große Modell liest die Stellen und entscheidet, ob ein Mensch gemeint ist."""
+    todo = [s for s in suggestions if not s.settled and not s.strong]
     size = 10
+    if todo:
+        _starting(status)
     for at in range(0, len(todo), size):
         if not assistant.available():
             break
-        status("Zweifelhafte Namen werden geprüft …")
+        status(f"Zweifelhafte Namen werden geprüft: {at + 1} bis {min(at + size, len(todo))} von {len(todo)}")
         part = todo[at:at + size]
-        fields = {f"n{n}": {"type": "string", "enum": ["ja", "nein"]} for n in range(1, len(part) + 1)}
+        fields = {f"n{n}": {"type": "string", "enum": _MEANING} for n in range(1, len(part) + 1)}
         answer = assistant.ask(_PEOPLE, "\n".join(f"n{n}: {' / '.join(s.contexts[:2])}" for n, s in enumerate(part, 1)),
                                {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}, 30 + 8 * len(part))
         for n, s in enumerate(part, 1):
-            if answer and answer.get(f"n{n}") in ("ja", "nein"):
-                s.accepted, s.settled = answer[f"n{n}"] == "ja", True
+            if answer and answer.get(f"n{n}") in _MEANING:
+                meaning = answer[f"n{n}"]
+                # „Irgendein Wort“ ist kein Gegenbeweis, wenn das kleine Modell einen Menschen erkennt: im Zweifel ersetzen
+                s.accepted, s.settled = meaning == "mensch" or meaning == "wort" and s.score >= MAYBE, True

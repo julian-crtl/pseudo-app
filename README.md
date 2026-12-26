@@ -18,6 +18,8 @@ nie ins Internet geht. Nur das Installationsprogramm lädt das Sprachmodell heru
 Projekt anlegen oder öffnen → Dateien/Ordner hineinziehen → „Dateien pseudonymisieren“ → fertig. Die App hält nur an, wenn etwas
 unklar ist (Seite „Offene Punkte“) oder ein gescanntes PDF dabei ist. Die Ergebnisseite zeigt, was die App entschieden hat; über
 „Entscheidungen ändern“ lassen sich Spalten, Namen, Firmen und PDF-Seiten einzeln prüfen und die Kopien neu speichern.
+Während der Arbeit zeigt eine eigene Seite den aktuellen Schritt, die Laufzeit und „Abbrechen“; dabei wird nichts halb gespeichert.
+Fälschlich geschwärzte Wörter gibt „Kein Name“ in der PDF-Ansicht überall wieder frei.
 „Nur diese Datei bearbeiten“ geht von Anfang an Seite für Seite. Mit „Wiederherstellen“ geht es zurück.
 
 ## Gut zu wissen
@@ -36,7 +38,8 @@ unklar ist (Seite „Offene Punkte“) oder ein gescanntes PDF dabei ist. Die Er
   entscheidet die App selbst. Unsichere Funde stehen auf der Seite „Namen prüfen“ oben und werden im Zweifel ersetzt,
   solange das Häkchen gesetzt ist. Alle Namen findet die App nicht garantiert, fehlende lassen sich dort ergänzen.
 - Welche Spalten einer Tabelle Namen, Firmen oder Texte enthalten, entscheidet die App nach Titel und Inhalt. Dabei hilft das große
-  Sprachmodell Qwen3.5 9B; es ordnet auch unbekannte Firmen einer Branche zu und beurteilt zweifelhafte Namen. Es läuft nur auf
+  Sprachmodell Qwen3.5 9B; es ordnet auch unbekannte Firmen einer Branche zu. Zweifelhafte Funde beurteilt es im Satz: Rollen,
+  Marken, Orte und Fachwörter („Käufer“, „Grundbuchstand“) bleiben stehen und werden auf der Ergebnisseite genannt. Es läuft nur auf
   diesem Computer (`llama-server`, erreichbar nur für die App selbst) und wird nach jedem Durchlauf beendet.
 - Kurzformen wie „M. Müller“ ordnet die App selbst zu, wenn nur eine Person passt. Bei ähnlichen Schreibweisen (Meier/Meyer), einem
   weiteren Vornamen oder abweichendem Geburtsdatum fragt sie.

@@ -23,7 +23,15 @@ Teilnehmerin Ansprechpartner Ansprechpartnerin Geschäftsführer Geschäftsführ
 Richterin Rechtsanwalt Rechtsanwältin Notar Notarin Arzt Ärztin Lehrer Lehrerin Schüler Schülerin
 Direktor Direktorin Präsident Präsidentin Bürgermeister Bürgermeisterin Minister Ministerin Nachbar
 Nachbarin Bruder Schwester Vater Mutter Sohn Tochter Eheleute Familie Kläger Klägerin Beklagter Beklagte
-Name Kontakt Liebe Lieber Hallo Guten Tag Unterschrift""".split()}
+Name Kontakt Liebe Lieber Hallo Guten Tag Unterschrift
+Käufer Käuferin Verkäufer Verkäuferin Erwerber Erwerberin Veräußerer Veräußerin Auftraggeber Auftraggeberin Auftragnehmer
+Auftragnehmerin Besteller Bestellerin Lieferant Lieferantin Makler Maklerin Pächter Pächterin Verpächter Verpächterin Eigentümer
+Eigentümerin Besitzer Besitzerin Halter Halterin Vorbesitzer Züchter Züchterin Gläubiger Gläubigerin Schuldner Schuldnerin Bürge
+Bürgin Darlehensgeber Darlehensgeberin Darlehensnehmer Darlehensnehmerin Leasinggeber Leasingnehmer Versicherungsnehmer
+Versicherungsnehmerin Arbeitgeber Arbeitgeberin Arbeitnehmer Arbeitnehmerin Gesellschafter Gesellschafterin Prokurist Prokuristin
+Bevollmächtigter Bevollmächtigte Vertreter Vertreterin Treuhänder Treuhänderin Erblasser Erblasserin Vermächtnisnehmer Schenker
+Schenkerin Beschenkter Beschenkte Partei Parteien Vertragspartei Vertragsparteien Vertragspartner Vertragspartnerin Beteiligter
+Beteiligte Erschienener Erschienene Unterzeichner Unterzeichnerin Berater Beraterin Fachberater Fachberaterin Monteur Monteurin""".split()}
 
 # Nach einer Anrede folgen manchmal Funktionen statt Namen
 AFTER_TITLE_NOT_NAME = {"doktor", "professor", "professorin", "kollege", "kollegin", "direktor", "direktorin",

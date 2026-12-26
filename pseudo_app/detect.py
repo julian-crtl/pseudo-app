@@ -9,6 +9,7 @@ from rapidfuzz.distance import Levenshtein
 
 from . import medicine, ner
 from .blocks import Block
+from .companies import like_person
 from .lexicon import AFTER_TITLE_NOT_NAME, ALSO_SURNAMES, NOT_IN_NAMES, ROLE_WORDS, SURNAMES, first_name_gender
 from .names import (PhraseIndex, WORD, _PARTICLES, fold, is_placeholder, parse_name, split_people,
                     strip_titles)
@@ -55,6 +56,7 @@ class Hit:
     term: bool = False              # medizinischer Fachbegriff, bleibt stehen
     model: bool = False             # nur die Sprachmodelle sind sicher, kein Titel oder bekannter Name
     likely: bool = True             # unsicher, aber im Zweifel ersetzen
+    score: float = 0.0              # Einschätzung des zweiten Sprachmodells: Mensch (0–1)
 
     @property
     def key(self) -> str:
@@ -70,6 +72,8 @@ class Suggestion:
     accepted: bool = True           # im Zweifel wird ersetzt
     settled: bool = False           # vom großen Sprachmodell oder vom Nutzer entschieden
     chosen: bool = False            # vom Nutzer entschieden: gilt auch für spätere Dateien
+    strong: bool = False            # bekannter Vorname und Sprachmodell stimmen überein: wird immer ersetzt
+    score: float = 0.0              # höchste Einschätzung des kleinen Sprachmodells
 
 
 @lru_cache(maxsize=1)
@@ -161,6 +165,8 @@ def _good_name(text: str) -> bool:
 _JOINED = re.compile(r"\s+(?:und|u\.|&|\+|sowie)\s+|\s*/\s*|(?<=[^\W\d_]{2})(?<!\bdr)(?<!\bmed)(?<!\bprof)(?<!\bdipl)(?<!\bst)\.\s+", re.I)
 _SIGNED = re.compile(r"(?:gez\.\s*)?(?:i\.\s?[AV]\.\s*|ppa\.\s*)", re.I)
 _PERSON, _DOUBT = 0.5, 0.1
+_MAIDEN = re.compile(rf"\b[A-ZÄÖÜ][\w-]+,?\s+\(?(?P<how>geb\.|geborene[rn]?)\s+(?P<name>(?:{_PART}\s+)*{_CAP})")
+_ARTICLE = re.compile(r"\b(?:d(?:er|ie|as|en|em|es)|(?:k?ein|dies|jed)(?:e[rnms]?)?|vom|zu[mr]|beim|ins?|am)\s+(?P<noun>[^\W\d_]{3,})(?![\w-])", re.I)
 
 
 def _entity_spans(text: str, start: int, end: int) -> list[tuple[int, int]]:
@@ -209,13 +215,15 @@ def _second_opinion(finder: "_Finder", entities: list) -> None:
     for prio, length, hit in finder.found:
         near = [e for a, b, e in people if a < hit.end and hit.start < b]
         score = max((e.person for e in near), default=0.0)
+        hit.score = score
         if not hit.sure:
             firm = [e for e in entities if not e.is_person and e.company >= 0.6 and e.start < hit.end and hit.start < e.end]
             if firm and score < _PERSON and not _good_name(hit.raw):
                 continue                                    # "Sanitätshaus Streifeneder"
             if score >= _PERSON and _name_words(hit.raw) and not medicine.eponym(hit.raw):
                 hit.sure = hit.model = True
-            hit.likely = (score >= _DOUBT or prio < 5) and (_name_words(hit.raw) or "," not in hit.raw)
+            # Was nur das erste Modell meint, braucht ein bekanntes Namenswort: "Grundbuchstand", "Force Majeure"
+            hit.likely = score >= _DOUBT and "," not in hit.raw or (score >= _DOUBT or prio < 5) and _name_words(hit.raw)
         agreed.append((prio, length, hit))
     finder.found = agreed
     for a, b, e in people:
@@ -224,7 +232,7 @@ def _second_opinion(finder: "_Finder", entities: list) -> None:
         before = len(finder.found)
         finder.add(a, b, e.person >= _PERSON and _good_name(text[a:b]) or e.person >= 0.9 and _name_words(text[a:b]), 2)
         for _, _, hit in finder.found[before:]:
-            hit.model = True
+            hit.model, hit.score = True, e.person
             hit.likely = _name_words(hit.raw) or e.person >= 0.3 and "," not in hit.raw     # "Olumiant, Kevzara"
             hit.sure = hit.sure and not medicine.eponym(hit.raw)
 
@@ -282,6 +290,9 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
                 if len(words) == 3 and words[1].lower() in SURNAMES:
                     end = m.start("name") + m.group("name").index(words[1]) + len(words[1])
                 f.add(m.start("name"), end, True, 3)
+        for m in _MAIDEN.finditer(text):                    # "Hannelore Uhde geb. Strack", aber nicht "geb. Dezember 1950"
+            if m.group("name").lower() not in NOT_IN_NAMES and not re.match(r"\s*\d", text[m.end():]):
+                f.add(*m.span("name"), m.group("how") == "geb.", 3)
         for m in _NURSE.finditer(text):                     # "Schwester Marit"
             if first_name_gender(m.group("name")) is not None:
                 f.add(*m.span("name"), False, 4)
@@ -355,6 +366,12 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
     for hit in hits:                    # was nur die Modelle meinen, wird am Fachwortschatz geprüft
         if hit.model and hit.sure and not hit.titled and medicine.is_term(hit.block.text, hit.start, hit.end):
             hit.sure = False
+    nouns = {fold(m.group("noun")) for b in blocks for m in _ARTICLE.finditer(b.text)}
+    for hit in list(hits):              # "der Käufer", "das Headshaking": steht anderswo mit Artikel, also ein gewöhnliches Wort
+        if not hit.sure and not hit.titled and fold(hit.raw) in nouns and not _name_words(hit.raw):
+            hit.likely = False
+            if hit.score < _DOUBT:
+                hits.remove(hit)
     sure_keys = {h.key for h in hits if h.sure}
     for hit in hits:
         span = (hit.block.text, hit.start, hit.end)
@@ -381,6 +398,8 @@ def suggestions(hits: list[Hit], ignored: set[str]) -> list[Suggestion]:
         item = found.setdefault(hit.key, Suggestion(hit.raw, accepted=False))
         item.count += 1
         item.accepted = item.accepted or hit.likely
+        item.score = max(item.score, hit.score)
+        item.strong = item.strong or hit.score >= _PERSON and like_person(hit.raw)
         if len(item.contexts) < 3:
             item.contexts.append(context(hit))
     return sorted(found.values(), key=lambda s: -s.count)

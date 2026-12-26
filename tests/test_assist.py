@@ -118,11 +118,19 @@ def test_without_model(tmp_path):
 
 
 def test_groups_and_doubts(stub):
-    stub({"Nordfrost": "Supermarkt", "Zwackel": "ja", "Weber": "nein"})
+    stub({"Nordfrost": "Supermarkt", "Zwackel": "mensch", "Weber": "fachbegriff"})
     assert assist.groups(["Nordfrost", "Raabe"]) == {"Nordfrost": "Supermarkt", "Raabe": companies.OTHER}
     items = [Suggestion("Zwackel", 1, ["kam »Zwackel« zur"], accepted=False), Suggestion("Weber", 1, ["»Weber« negativ"], accepted=False)]
     assist.settle(items)
     assert [(s.accepted, s.settled, s.chosen) for s in items] == [(True, True, False), (False, True, False)]
+
+
+def test_real_names_are_not_dropped_by_the_large_model(stub):
+    stub({"Brinkhoff": "wort", "Käufer": "wort", "Niebüll": "ort", "Anna": "marke"})
+    items = [Suggestion("Mattis Brinkhoff", 1, ["Name »Mattis Brinkhoff«"], score=0.99), Suggestion("Käufer", 1, ["»Käufer«"], score=0.39),
+             Suggestion("Niebüll", 1, ["»Niebüll«, 20. Februar"], score=0.99), Suggestion("Anna Lund", 1, ["»Anna Lund«"], score=0.9, strong=True)]
+    assist.settle(items)
+    assert [s.accepted for s in items] == [True, False, False, True]
 
 
 def test_group_from_model_is_used(tmp_path, stub):
