@@ -54,6 +54,8 @@ Personen verwechselt werden könnten) → Namen prüfen → PDF-Seiten ansehen �
 - CSV-Exporte von Banksoftware wie StarMoney werden erkannt. Der Verwendungszweck wird standardmäßig entfernt. Stellt man ihn unter
   „Spalten prüfen“ auf „Text mit Namen“, setzt die App ihn aus seinen Teilen zusammen und durchsucht ihn. Dabei können Namen
   übersehen werden. Spalten jeder Tabelle lassen sich dort auch durchsuchen oder leeren.
+- Stellt man eine Spalte dort auf „Firma“, bekommt jeder Eintrag ein Firmen-Pseudonym, egal was unter „Optionen“ steht (nur
+  „Schwärzen“ gilt auch hier).
 - Firmen bekommen Pseudonyme nach Gruppe („Stromanbieter_001“): nach eigenen Regeln, der Kategorie aus der Banksoftware oder
   dem mitgelieferten Firmenverzeichnis samt Stichwörtern. Hält die App einen Menschen für eine Firma oder umgekehrt, lässt
   sich das auf der Seite „Namen prüfen“ ändern; sie merkt es sich als Regel. Eigene Regeln können auch Texte entfernen; sie

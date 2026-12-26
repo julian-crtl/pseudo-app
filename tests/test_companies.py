@@ -1,13 +1,14 @@
 """Firmengruppen, eigene Regeln, Spalten entfernen, Verwendungszweck durchsuchen. Alles erfunden."""
 import csv
+from pathlib import Path
 
 import pytest
 from docx import Document
 
-from pseudo_app import companies
+from pseudo_app import companies, engine
 from pseudo_app.companies import Rule, clean_group, is_company, keyword_group
 from pseudo_app.project import Project, ProjectStore
-from pseudo_app.tables import REMOVE, TEXT
+from pseudo_app.tables import COMPANY, REMOVE, TEXT
 
 from test_address import everything_zip, lines
 from test_files import grid, make, run, undo
@@ -174,3 +175,44 @@ def test_own_output_again(export, tmp_path):
     project, again = run([res[0].target], project, tmp_path / "b")
     assert (len(project.companies), len(project.persons)) == count
     assert column(read(again[0]), "AgName1")[1] == "Stromanbieter_001"
+
+
+FIRM_ROWS = [["Firma", "Vorname", "Nachname", "Notiz"],
+             ["Lindqvist", "Max", "Aichinger", "Angebot an Lindqvist"],
+             ["Stadtwerke Musterstadt", "Erika", "Sommerfeld", ""],
+             ["Peter Osterloh", "Tim", "Kessler", ""],
+             ["lindqvist", "Eva", "Bauer", ""], ["-", "Jan", "Tietjen", ""], [4711, "Ute", "Hagedorn", ""], ["1&1", "Ina", "Falk", ""]]
+
+
+@pytest.mark.parametrize("mode", [companies.AUTO, companies.AS_PERSON, companies.KEEP, companies.GROUPS])
+def test_company_column(tmp_path, mode):
+    """Als „Firma“ gewählt: jeder Eintrag ist eine Firma, auch wenn er wie ein Mensch aussieht."""
+    src = make(tmp_path / "a.xlsx", FIRM_ROWS)
+    p, res = run([src], Project("p", company_mode=mode, column_rules={"firma": COMPANY}), tmp_path / "a")
+    out = grid(res[0].target)
+    assert [r[0] for r in out[1:]] == ["Firma_001", "Stromanbieter_001", "Firma_002", "Firma_001", "-", "Firma_003",
+                                     "Telekommunikation_001"]
+    assert out[1][3] == "Angebot an Firma_001" and all(r[1].startswith("Vorname_") for r in out[1:])
+    raw = everything_zip(res[0].target)
+    assert not any(n in raw for n in ("indqvist", "Musterstadt", "Osterloh", "4711", "1&amp;1")) and not res[0].leaks
+    assert len(p.persons) == 7 and p.column_rules["firma"] == COMPANY
+    back = grid(undo(res, p, tmp_path / "b")[0].target)
+    assert [str(r[0]) for r in back[1:4]] == ["Lindqvist", "Stadtwerke Musterstadt", "Peter Osterloh"]
+
+
+def test_company_column_black_and_person_rule(tmp_path):
+    src = make(tmp_path / "a.xlsx", FIRM_ROWS)
+    p, res = run([src], Project("p", company_mode=companies.BLACK, column_rules={"firma": COMPANY}), tmp_path / "a")
+    assert not p.companies and set(grid(res[0].target)[1][0]) == {"█"}
+    rules = [Rule("person", "Peter Osterloh")]
+    _, res = run([src], Project("p", rules=rules, column_rules={"firma": COMPANY}), tmp_path / "b")
+    assert grid(res[0].target)[3][0].startswith("Person_") and grid(res[0].target)[1][0] == "Firma_001"
+
+
+def test_company_choice_is_remembered_for_name_columns(tmp_path):
+    src = make(tmp_path / "a.xlsx", [["Name"], ["Lindqvist"]])
+    project = Project("p")
+    file = engine.load(src, Path("a.xlsx"), project)
+    file.tables[0].columns[0].kind = COMPANY
+    engine.remember_columns(project, [file])
+    assert engine.load(src, Path("a.xlsx"), project).tables[0].columns[0].kind == COMPANY

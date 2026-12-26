@@ -18,7 +18,7 @@ from .lexicon import first_name_gender
 from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, parse_name, split_people, words
 from .project import FIRST, FULL, LAST, STYLE_FAKE, Person, Project
 from .resolver import Mentions, NameRef, Resolver
-from .tables import NONE, SWAPPED, TABLE_SUFFIXES, TEXT, Table, classify_header, normalize_header
+from .tables import COMPANY, NONE, SWAPPED, TABLE_SUFFIXES, TEXT, Table, classify_header, normalize_header
 
 if TYPE_CHECKING:                       # das Sprachmodell wird erst bei Bedarf geladen
     from .detect import Hit, Suggestion
@@ -208,8 +208,9 @@ def remember_columns(project: Project, files: list[SourceFile]) -> None:
             for col in table.columns:
                 key = table.rule_key(col.header) if normalize_header(col.header) else ""
                 automatic = classify_header(col.header)
+                named = col.kind in (FULL, SWAPPED, FIRST, LAST)
                 if key and (automatic not in (FULL, FIRST, LAST) and col.kind != NONE
-                            or automatic in (FULL, FIRST, LAST, "maybe") and col.kind == NONE
+                            or automatic in (FULL, FIRST, LAST, "maybe") and not named
                             or table.bank or key in project.column_rules):
                     # Die Reihenfolge wird bei jeder Datei neu bestimmt
                     project.column_rules[key] = FULL if col.kind == SWAPPED else col.kind
@@ -260,6 +261,7 @@ class Scan:
                 swapped = {c.index for c in table.columns if c.kind == SWAPPED}
                 mixed = {c.index for c in table.columns if c.mixed}
                 ordered = {c.index for c in table.columns if c.ordered or c.kind == SWAPPED}
+                firms = {c.index for c in table.columns if c.kind == COMPANY}
                 pair = (by_kind[FIRST][0], by_kind[LAST][0]) if by_kind[FIRST] and by_kind[LAST] else None
                 singles = [c for k in by_kind for c in by_kind[k] if not pair or c not in pair]
                 # Geschlecht und Geburtsdatum gehören nur dann sicher zum Namen,
@@ -283,12 +285,13 @@ class Scan:
                             for c, kind, text in ((pair[0], FIRST, first), (pair[1], LAST, last)):
                                 if text:
                                     self.cells.append(CellHit(file, table, r, c, kind, [Segment(text, ref)]))
-                    for c in singles:
-                        text = table.text(r, c)
-                        if not text or is_placeholder(text) or project.is_code(text) \
+                    for c in singles + sorted(firms):
+                        text = table.shown(r, c) if c in firms else table.text(r, c)
+                        numbered = c in firms and any(x.isdigit() for x in text or "")     # "1&1", "4711"
+                        if not text or is_placeholder(text) and not numbered or project.is_code(text) \
                                 or normalize_header(text) in ("name", "vorname", "nachname"):
                             continue
-                        mode = self._company_mode(table, text)
+                        mode = self._company_mode(table, text, c in firms)
                         if mode != companies.AS_PERSON:
                             category = table.text(r, table.category_col) if table.category_col is not None else ""
                             self.company_cells.append(CompanyCell(file, table, r, c, text.strip(), category or "", mode))
@@ -308,7 +311,8 @@ class Scan:
                         if any(s.ref for s in segments):
                             self.cells.append(CellHit(file, table, r, c, FULL, segments))
 
-    def _company_mode(self, table: Table, text: str) -> str:
+    def _company_mode(self, table: Table, text: str, chosen: bool = False) -> str:
+        """`chosen`: Der Nutzer hat die Spalte als Firmenspalte festgelegt, das geht vor den Optionen."""
         if rule := self.firms.rule_for(text):
             if rule.action == "person":
                 return companies.AS_PERSON
@@ -316,6 +320,8 @@ class Scan:
         mode = self.project.company_mode
         if any(self.project.is_code(w) for w in re.findall(r"[\w-]+", text)):
             return companies.AS_PERSON                      # eigene Kopie: "Person_002 U. Person_003"
+        if chosen:
+            return companies.BLACK if mode == companies.BLACK else companies.GROUPS
         if mode == companies.AUTO:
             mode = companies.GROUPS if table.bank else companies.AS_PERSON
         if mode == companies.AS_PERSON or companies.is_company(text, *self._looks.get(text.strip(), ())):
@@ -327,7 +333,8 @@ class Scan:
         out: dict[int, str] = {}
         for hit in self.cells:
             text = (hit.table.text(hit.row, hit.col) or "").strip()
-            if hit.kind == FULL and text in self._looks and sum(s.ref is not None for s in hit.segments) == 1:
+            chosen = any(c.index == hit.col and c.kind == COMPANY for c in hit.table.columns)
+            if hit.kind == FULL and (chosen or text in self._looks) and sum(s.ref is not None for s in hit.segments) == 1:
                 ref = next(s.ref for s in hit.segments if s.ref)
                 if ref.pid is not None:
                     out.setdefault(ref.pid, text)
@@ -724,7 +731,7 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
             found = [h for h in hits.get(id(file), []) if h.ref and h.ref.pid is not None]
             result.person_ids |= {h.ref.pid for h in found}
             result.replaced += _text_columns(file, found, project, all_spans, edits)
-            result.replaced += _company_edits(scan, file, edits)
+            result.replaced += _company_edits(scan, file, edits, value_map)
             for n, table in enumerate(file.tables):
                 for c in table.removed:
                     for r in range(table.data_start, len(table.rows)):
@@ -784,7 +791,7 @@ def _text_columns(file: SourceFile, found: list[Hit], project: Project, all_span
     return count
 
 
-def _company_edits(scan: Scan, file: SourceFile, edits: dict) -> int:
+def _company_edits(scan: Scan, file: SourceFile, edits: dict, value_map: dict[str, str]) -> int:
     count, number = 0, {id(t): n for n, t in enumerate(file.tables)}
     for cell in scan.company_cells:
         key = companies.company_key(cell.name)
@@ -792,6 +799,7 @@ def _company_edits(scan: Scan, file: SourceFile, edits: dict) -> int:
             continue
         new = address.BAR if cell.mode == companies.BLACK else scan.firms.render(key, cell.mode)
         edits.setdefault(number[id(cell.table)], {})[(cell.row, cell.col)] = new
+        value_map.setdefault(cell.table.shown(cell.row, cell.col) or "", new)
         count += 1
     return count
 

@@ -17,7 +17,7 @@ from .names import parse_name
 from .profiles import Settings
 from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, list_projects
 from .resolver import Resolver, german_date
-from .tables import NONE, REMOVE, SWAPPED, TEXT
+from .tables import COMPANY, NONE, REMOVE, SWAPPED, TEXT
 from .widgets import (Dialog,
     DropArea, FileImage, FolderButton, NameRow, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, RestoreDialog,
     add_row, ask, button, check_item, label, make_table, row, tool)
@@ -27,7 +27,7 @@ OTHER_PERSON = "Eine andere Person"
 IS_PERSON, IS_COMPANY = "Ist ein Mensch", "Ist eine Firma"
 PAGES = ["start", "files", "columns", "questions", "review", "preview", "result"]
 KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (SWAPPED, "Nachname Vorname"), (FIRST, "Vorname"), (LAST, "Nachname"),
-         (TEXT, "Text mit Namen"), (REMOVE, "Inhalt entfernen")]
+         (COMPANY, "Firma"), (TEXT, "Text mit Namen"), (REMOVE, "Inhalt entfernen")]
 FILE_FILTER = "Excel, CSV, Word und PDF (*.xlsx *.xls *.csv *.docx *.doc *.pdf)"
 
 
@@ -809,7 +809,7 @@ class MainWindow(QMainWindow):
             self.search_names()
 
     def _build_columns(self) -> Page:
-        page = Page("Spalten prüfen", "In welchen Spalten stehen Namen? Erkannte Spalten sind schon ausgewählt, "
+        page = Page("Spalten prüfen", "In welchen Spalten stehen Namen oder Firmen? Erkannte Spalten sind schon ausgewählt, "
                                       "orange markierte bitte ansehen.")
         self.column_warning = label("", "warn")
         page.body.addWidget(self.column_warning)

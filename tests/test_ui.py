@@ -641,3 +641,36 @@ def test_unsure_names_and_corrections(window, tmp_path, monkeypatch):
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "result")
     text = (out / "umsaetze.csv").read_text("cp1252")
     assert "Handwerker_001" in text and "Osterloh" not in text and "Kessler" not in text
+
+
+def test_company_column_in_the_interface(window, tmp_path):
+    """Spalte auf „Firma“ stellen; ein einzelner Eintrag lässt sich zum Menschen machen und zurück."""
+    app, w = window
+    from pseudo_app.project import ProjectStore
+    path = tmp_path / "liste.csv"
+    path.write_text("Firma;Ort\nLindqvist;Ulm\nPeter Osterloh;Ulm\n", encoding="utf-8")
+    w.store = ProjectStore.create("Büro", "geheim123")
+    w.show_files()
+    w.files = [ui.engine.load(path, Path(path.name), w.store.project)]
+    w.show_columns()
+    box = w.kind_boxes[id(w.files[0].tables[0].columns[0])]
+    assert box.currentText() == "Kein Name"
+    box.setCurrentIndex(box.findText("Firma"))
+    assert w.column_warning.isHidden()
+    shot(w, "28_firmenspalte")
+    w.search_names()
+    review = lambda: ui.PAGES[w.stack.currentIndex()] == "review"
+    codes = lambda: {w.review.item(r, 1).text(): w.review.item(r, 3).text() for r in range(w.review.rowCount())}
+
+    def choose(name, text):
+        box = w.review.cellWidget(list(codes()).index(name), 2).layout().itemAt(0).widget()
+        box.setCurrentText(text)
+        box.activated.emit(box.currentIndex())
+
+    wait_for(app, review)
+    shot(w, "29_firmenspalte_pruefen")
+    assert codes() == {"Lindqvist": "Firma_001", "Peter Osterloh": "Firma_002"}
+    choose("Peter Osterloh", ui.IS_PERSON)
+    wait_for(app, lambda: review() and codes().get("Peter Osterloh") == "Person_001")
+    choose("Peter Osterloh", "Handwerker")
+    wait_for(app, lambda: review() and codes().get("Peter Osterloh") == "Handwerker_001")

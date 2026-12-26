@@ -19,6 +19,7 @@ from .project import FIRST, FULL, LAST
 NONE = "none"
 SWAPPED = "swapped"         # ganzer Name, Nachname steht ohne Komma vorn: "Müller Max"
 TEXT = "text"               # Freitext, in dem nach Namen gesucht wird
+COMPANY = "company"         # jeder Eintrag ist eine Firma
 REMOVE = "remove"           # Inhalt der Spalte wird geleert
 TABLE_SUFFIXES = {".xlsx", ".xls", ".csv"}
 
@@ -155,6 +156,13 @@ class Table:
         cells = self.rows[row]
         value = cells[col] if col < len(cells) else None
         return value if isinstance(value, str) else None
+
+    def shown(self, row: int, col: int) -> str | None:
+        """Wie `text`, aber auch für Zahlen: Kundennummer 4711 statt Firmenname."""
+        value = self.rows[row][col] if col < len(self.rows[row]) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(int(value) if value == int(value) else value)
+        return self.text(row, col)
 
     def purposes(self, row: int) -> list[tuple[str, list[tuple[int, int, int]]]]:
         """Beide Lesarten: Ein Leerzeichen genau an der Trennstelle geht beim Export verloren."""
