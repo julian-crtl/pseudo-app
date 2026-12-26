@@ -58,7 +58,7 @@ jobs:
           $p = Start-Process "$app\Pseudonymisierer.exe" -ArgumentList "--selbsttest-modell" -PassThru -WorkingDirectory $env:RUNNER_TEMP
           if (-not $p.WaitForExit(900000)) { $p.Kill(); throw "Sprachmodell antwortet nicht" }
           Get-Content "$env:RUNNER_TEMP\selbsttest-modell.txt" -Encoding utf8 -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0) { Get-Content setup.log -Tail 60; throw "Sprachmodell-Test fehlgeschlagen: $($p.ExitCode)" }
+          if ($p.ExitCode -ne 0) { Select-String -Path setup.log -Pattern "gguf|xception|download" | Select-Object -Last 20 | ForEach-Object Line; throw "Sprachmodell-Test fehlgeschlagen: $($p.ExitCode)" }
           if (Get-Process llama-server -ErrorAction SilentlyContinue) { throw "Hilfsprogramm läuft nach dem Beenden weiter" }
       # Als Release statt "Artifact": die Datei ist wegen des Sprachmodells mehrere hundert MB groß.
       - name: Installationsdatei veröffentlichen

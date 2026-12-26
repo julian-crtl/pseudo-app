@@ -50,7 +50,7 @@ def test_nothing_to_ask(start, tmp_path, monkeypatch):
     assert rows[5][0] == rows[2][0] and len({r[0] for r in rows[1:]}) == 4
     assert "Birgit" not in str(rows)
     shown = [w.result_tree.topLevelItem(1).child(i).text(1) for i in range(w.result_tree.topLevelItem(1).childCount())]
-    assert "Betreuung (Ganzer Name)" in shown[0] and "Nr" in shown[0] and any("E. Wiebe" in t for t in shown)
+    assert "Betreuung (Ganzer Name)" in shown[0] and shown[1].endswith("durchsucht: Nr") and any("E. Wiebe" in t for t in shown)
     shot(w, "30_auto_ergebnis")
 
     # Doch anders entscheiden: Die Kopie wird ersetzt, frühere Zuordnungen bleiben bis dahin gesichert

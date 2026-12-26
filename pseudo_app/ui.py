@@ -1722,8 +1722,9 @@ class MainWindow(QMainWindow):
                 changed = [f"{c.header} ({names[c.kind]})" for c in table.columns if c.kind != NONE]
                 stays = [c.header for c in table.columns if c.kind == NONE and c.index not in table.detail_cols
                          and c.index not in table.address_cols.values()]
-                out.append((where, "Ersetzt oder durchsucht: " + (", ".join(changed) or "keine Spalte")
-                            + ("\nNicht nach Namen durchsucht: " + ", ".join(stays) if stays else "")))
+                out.append((where, "Ersetzt oder durchsucht: " + (", ".join(changed) or "keine Spalte")))
+                if stays:
+                    out.append(("", "Nicht nach Namen durchsucht: " + ", ".join(stays)))
         doubt = [s.raw for s in self.scan.suggestions if s.accepted]
         left = [s.raw for s in self.scan.suggestions if not s.accepted]
         short = [f"{raw} = {person.display}" for raw, person in self.resolver.assumed.items()]
