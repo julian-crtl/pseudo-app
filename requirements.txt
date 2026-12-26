@@ -9,5 +9,8 @@ gender-guesser==0.4.0
 # Ab 2.0 verschiebt pymupdf beim Schwärzen den übrigen Text der Zeile (siehe tests/test_pdf.py)
 pymupdf==1.28.2
 numpy
+# Zweites Sprachmodell (pseudo_app/ner.py)
+onnxruntime==1.32.0
+tokenizers==0.23.3
 de_core_news_lg @ https://github.com/explosion/spacy-models/releases/download/de_core_news_lg-3.8.0/de_core_news_lg-3.8.0-py3-none-any.whl
 pywin32; sys_platform == "win32"

@@ -218,23 +218,37 @@ def remember_columns(project: Project, files: list[SourceFile]) -> None:
 class Scan:
     """Alle Namensfunde eines Durchlaufs, aus Tabellen und Dokumenten."""
 
-    def __init__(self, files: list[SourceFile], project: Project):
+    def __init__(self, files: list[SourceFile], project: Project, before: "Scan | None" = None):
+        """`before`: früherer Durchlauf derselben Dateien, dessen Entscheidungen weiter gelten."""
         self.files, self.project = files, project
         self.mentions = Mentions()
         self.cells: list[CellHit] = []
         self.hits: list[tuple[SourceFile, Hit]] = []
-        self.suggestions: list[Suggestion] = []
+        self.suggestions: list[Suggestion] = list(before.suggestions) if before else []
         self.terms: list[str] = []              # medizinische Fachbegriffe, bleiben stehen
-        self.extra: list[str] = []
+        self.extra: list[str] = list(before.extra) if before else []
         self.company_cells: list[CompanyCell] = []
         self.firms = companies.CompanyBook(project)         # Firmen und eigene Regeln
         self.book = address.Book(project, address.KEEP)     # Adressen, füllt resolver()
         self.details = details.DetailBook(project)          # Geburtsdaten, Telefon-, Versichertennummern
+        self._looks = self._judge_names()
         self._scan_tables()
         for file in files:
             file.cell_blocks = _cell_blocks(file)
         self._table_counts = [(ref, ref.count) for ref in self.mentions.refs.values()]
         self.scan_documents()
+
+    def _judge_names(self) -> dict[str, tuple[float, float]]:
+        """Mensch oder Firma? Einschätzung des zweiten Sprachmodells für Zahlungspartner."""
+        from . import ner
+        names: dict[str, None] = {}
+        for table in (t for f in self.files for t in f.tables):
+            if ner.available() and (self.project.company_mode not in (companies.AUTO, companies.AS_PERSON)
+                                    or table.bank and self.project.company_mode == companies.AUTO):
+                cols = [c.index for c in table.columns if c.kind in (FULL, SWAPPED)]
+                names |= dict.fromkeys(t.strip() for r in range(table.data_start, len(table.rows)) for c in cols if (t := table.text(r, c)))
+        return {name: (max((e.person for e in found), default=0.0), max((e.company for e in found), default=0.0))
+                for name, found in zip(names, ner.cached(list(names), 0.05) if names else ())}
 
     def _scan_tables(self) -> None:
         project = self.project
@@ -295,12 +309,29 @@ class Scan:
                             self.cells.append(CellHit(file, table, r, c, FULL, segments))
 
     def _company_mode(self, table: Table, text: str) -> str:
-        if self.firms.rule_for(text):
+        if rule := self.firms.rule_for(text):
+            if rule.action == "person":
+                return companies.AS_PERSON
             return companies.BLACK if self.project.company_mode == companies.BLACK else companies.GROUPS
         mode = self.project.company_mode
+        if any(self.project.is_code(w) for w in re.findall(r"[\w-]+", text)):
+            return companies.AS_PERSON                      # eigene Kopie: "Person_002 U. Person_003"
         if mode == companies.AUTO:
             mode = companies.GROUPS if table.bank else companies.AS_PERSON
-        return mode if mode == companies.AS_PERSON or companies.is_company(text) else companies.AS_PERSON
+        if mode == companies.AS_PERSON or companies.is_company(text, *self._looks.get(text.strip(), ())):
+            return mode
+        return companies.AS_PERSON
+
+    def cell_names(self) -> dict[int, str]:
+        """Personen aus Spalten, in denen auch Firmen stehen: Nummer -> Text der Zelle."""
+        out: dict[int, str] = {}
+        for hit in self.cells:
+            text = (hit.table.text(hit.row, hit.col) or "").strip()
+            if hit.kind == FULL and text in self._looks and sum(s.ref is not None for s in hit.segments) == 1:
+                ref = next(s.ref for s in hit.segments if s.ref)
+                if ref.pid is not None:
+                    out.setdefault(ref.pid, text)
+        return out
 
     @property
     def documents(self) -> list[SourceFile]:
@@ -321,7 +352,7 @@ class Scan:
         for name, display in shown.values():
             if name.first_tokens:
                 known.add_name(name, display)
-        rejected = {parse_name(s.raw).key for s in self.suggestions if not s.accepted}
+        decided = {parse_name(s.raw).key: s.accepted for s in self.suggestions}
         self.hits, terms = [], {}
         for file in self.documents:
             blocks = file.blocks if file.blocks is not None else [b.block for b in file.cell_blocks]
@@ -337,7 +368,7 @@ class Scan:
             hit.sure = hit.sure or hit.key in sure
         self.suggestions = detect.suggestions([h for _, h in self.hits], set(self.project.ignored))
         for item in self.suggestions:
-            item.accepted = parse_name(item.raw).key not in rejected
+            item.accepted = decided.get(parse_name(item.raw).key, item.accepted)
 
     def add_name(self, name: str) -> int:
         """Vom Nutzer ergänzter Name. Liefert die Zahl der Fundstellen."""

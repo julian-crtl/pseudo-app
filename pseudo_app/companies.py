@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from .address import BAR
@@ -17,46 +18,80 @@ AUTO, AS_PERSON, GROUPS, KEEP, BLACK = "auto", "person", "code", "keep", "black"
 OTHER = "Firma"
 
 _LEGAL = re.compile(
-    r"(?<!\w)(?:g?GmbH|mbH|GmbH\s*&\s*Co\.?\s*KG(?:aA)?|AG|KG(?:aA)?|OHG|GbR|UG|SE|eG|e\.\s?G\.|e\.\s?K\.|e\.\s?V\.|eV|PartG(?:\s?mbB)?|"
-    r"Ltd\.?|Limited|Inc\.?|LLC|S\.?A\.?R\.?L\.?|S\.\s?A\.|B\.\s?V\.|S\.?r\.?l\.?|S\.à\s?r\.l\.|Co\.|Cie\.?)(?!\w)", re.I)
+    r"(?<!\w)(?:g?GmbH|mbH|GmbH\s*&\s*Co\.?\s*KG(?:aA)?|AG|Aktiengesellschaft|KG(?:aA)?|OHG|GbR|UG|SE|eG|e\.\s?G\.|e\.\s?K\.|e\.\s?V\.|eV|PartG(?:\s?mbB)?|"
+    r"a\.\s?G\.|VVaG|DAC|Ltd\.?|Limited|Inc\.?|LLC|S\.?A\.?R\.?L\.?|S\.\s?A\.|B\.\s?V\.|S\.?r\.?l\.?|S\.à\s?r\.l\.|Co\.|Cie\.?)(?!\w)", re.I)
+# Zusätze, die kein Mensch im Namen trägt
+_FIRM_WORDS = re.compile(r"(?<!\w)(?:&|\+|u(?:nd|\.)?)\s*(?:Partner|S[oö]e?hne|Sohn|Co|Kollegen|T[oö]e?chter)(?!\w)|(?<!\w)Inh(?:\.|aber)|"
+                         r"(?<!\w)(?:Deutschland|Germany|International|Service|Services|Group|Gruppe|Holding|Vertrieb|Handel|Shop|Store|Online|Filiale|"
+                         r"Niederlassung|Center|Zentrum|Studio|Station|Verlag|Institut|Akademie)(?!\w)|\.(?:de|com|net|eu|at|ch)(?!\w)", re.I)
 
-# Gruppe: Wortanfänge | ganze Wörter (kurze oder mehrdeutige Marken)
+# Gruppe: Wortanfänge | ganze Wörter (kurze oder mehrdeutige Marken). Die Reihenfolge entscheidet.
 _KEYWORDS = {
+    "Tierarzt": ("tierarzt tieraerzt tierklinik", ""),
+    "Wasserversorger": ("wasserwerk wasserversorg abwasser wasserverband", ""),
+    "Entsorgung": ("abfallwirtschaft entsorg muellabfuhr containerdienst wertstoff", ""),
+    "Gasanbieter": ("gasversorg gasag erdgas", "gas"),
+    "Vermieter": ("hausverwaltung wohnungsbau wohnbau wohnungsgesellschaft wohnungsgenoss wohnungswirtschaft immobilien vonovia grundstuecks",
+                  "vermietung wohnen"),
     "Stromanbieter": ("stadtwerk energie stromversorg oekostrom vattenfall lichtblick naturstrom eprimo octopusenerg elektrizitaet",
-                      "strom eon enbw rwe yello tibber ewe mainova entega"),
-    "Gasanbieter": ("gasversorg gasag erdgas", ""),
-    "Heizungsfirma": ("heizung sanitaer haustechnik viessmann buderus waermetechn klimatechn kaeltetechn", "shk vaillant"),
-    "Telekommunikation": ("telekom vodafone telefonica congstar freenet drillisch mobilfunk glasfaser", "o2 1u1 1&1 mobilcom netcologne"),
+                      "strom eon enbw rwe yello tibber ewe mainova entega badenova n-ergie"),
+    "Heizungsfirma": ("heizung sanitaer haustechnik viessmann buderus waermetechn klimatechn kaeltetechn installateur", "shk vaillant thermondo"),
+    "Telekommunikation": ("telekom vodafone telefonica congstar freenet drillisch mobilfunk glasfaser", "o2 1u1 1&1 mobilcom netcologne winsim blau"),
     "Krankenkasse": ("krankenkasse techniker barmer knappschaft ersatzkasse", "aok dak ikk bkk hkk"),
-    "Versicherung": ("versicherung allianz debeka signaliduna generali gothaer barmenia hansemerkur assekuranz lebensvers",
+    "Behörde": ("finanzamt bundeskasse stadtkasse landeskasse oberkasse landesoberkasse gemeindekasse landratsamt hauptzollamt stadtverwaltung "
+                "kreiskasse justizkasse gerichtskasse rundfunkanstalt beitragsservice bundesagentur arbeitsagentur jobcenter rentenversicherung "
+                "berufsgenossenschaft amtsgericht landgericht verwaltungsgericht ordnungsamt buergeramt standesamt bundesamt landesamt ministerium "
+                "gemeindeverwaltung landeshauptstadt familienkasse", "zoll gez stadt gemeinde landkreis kreis markt"),
+    "Versicherung": ("versicherung allianz debeka signaliduna generali gothaer barmenia hansemerkur assekuranz lebensvers provinzial",
                      "axa huk huk-coburg ergo hdi devk lvm cosmosdirekt"),
-    "Zahlungsdienst": ("paypal klarna sumup payone mastercard nexi concardis", "visa stripe adyen telecash"),
-    "Bank": ("sparkasse volksbank raiffeisen commerzbank postbank hypovereinsbank kreditbank sparda bausparkasse", "bank ing dkb lbs apobank"),
-    "Behörde": ("finanzamt bundeskasse stadtkasse landeskasse gemeindekasse landratsamt hauptzollamt stadtverwaltung kreiskasse justizkasse "
-                "rundfunkanstalt beitragsservice", "zoll gez"),
-    "Apotheke": ("apotheke", ""),
-    "Arztpraxis": ("arztpraxis praxis klinik krankenhaus zahnarzt labor medizin aerztekammer kassenaerztlich", "mvz kv"),
-    "Supermarkt": ("edeka kaufland supermarkt lebensmittel alnatura", "rewe aldi lidl netto penny norma tegut denns"),
+    "Zahlungsdienst": ("paypal klarna sumup payone mastercard nexi concardis", "visa stripe adyen telecash zettle"),
+    "Bank": ("sparkasse volksbank raiffeisen commerzbank postbank hypovereinsbank kreditbank sparda bausparkasse consorsbank targobank "
+             "financialservices landesbank", "bank ing dkb lbs apobank n26 kfw"),
+    "Apotheke": ("apotheke docmorris shopapotheke", ""),
+    "Pflegedienst": ("pflegedienst sozialstation seniorenheim pflegeheim altenheim seniorenresidenz", ""),
+    "Arztpraxis": ("arztpraxis praxis klinik krankenhaus zahnarzt zahnaerzt zahnmedizin labor medizin aerztekammer kassenaerztlich radiolog "
+                   "kieferorthop orthopaed dermatolog kardiolog augenarzt augenzentrum hausarzt gemeinschaftspraxis physiotherap ergotherap "
+                   "logopaed hebamme", "mvz kv"),
+    "Optiker": ("optiker fielmann hoergeraete sanitaetshaus", "optik apollo"),
+    "Supermarkt": ("edeka kaufland supermarkt lebensmittel alnatura getraenkemarkt", "rewe aldi lidl netto penny norma tegut denns hit"),
     "Drogerie": ("drogerie", "dm rossmann"),
-    "Bäckerei": ("baeckerei konditorei backwaren", ""),
-    "Metzgerei": ("metzgerei fleischerei", ""),
-    "Tankstelle": ("tankstelle", "aral shell esso jet totalenergies agip hem star"),
-    "Baumarkt": ("hornbach baumarkt hagebau", "obi toom bauhaus"),
-    "Onlinehändler": ("amazon zalando", "ebay otto"),
-    "Reise": ("lufthansa bookingcom reisebuero hotel airbnb flixbus eurowings", "bahn"),
-    "Restaurant": ("restaurant gaststaette gasthaus pizzeria lieferando", "cafe imbiss mcdonalds"),
-    "Software": ("microsoft adobe hetzner datev", "google apple strato ionos software"),
-    "Vermieter": ("hausverwaltung wohnungsbau wohnbau immobilien vonovia grundstuecks", "vermietung"),
-    "Steuerberater": ("steuerberat steuerkanzlei", ""),
-    "Rechtsanwalt": ("rechtsanw anwaltskanzlei notar", "kanzlei"),
-    "Paketdienst": ("spedition logisti", "dhl ups dpd gls hermes post"),
-    "Autohaus": ("autohaus kfz werkstatt reifen", "adac"),
-    "Handwerker": ("elektro maler schreinerei tischlerei dachdecker zimmerei fliesen schlosserei gebaeudereinig", "bau"),
-    "Verein": ("verein stiftung", ""),
+    "Bäckerei": ("baeckerei konditorei backwaren backhaus backstube backshop", ""),
+    "Metzgerei": ("metzgerei fleischerei", "metzger fleischer"),
+    "Tankstelle": ("tankstelle", "aral shell esso jet totalenergies agip hem star omv"),
+    "Baumarkt": ("hornbach baumarkt hagebau", "obi toom bauhaus hellweg"),
+    "Elektronikmarkt": ("mediamarkt elektronikmarkt notebooksbilliger", "saturn expert"),
+    "Möbelhaus": ("moebel kuechenstudio xxxlutz", "ikea poco roller hoeffner"),
+    "Modegeschäft": ("schuhhaus modehaus deichmann", "zara primark c&a h&m kik takko"),
+    "Buchhandlung": ("buchhandlung buecher thalia hugendubel", ""),
+    "Blumenladen": ("blumen florist gaertnerei", ""),
+    "Friseur": ("friseur frisoer friseursalon kosmetikstudio nagelstudio", ""),
+    "Onlinehändler": ("amazon amzn zalando aliexpress", "ebay otto etsy temu"),
+    "Reise": ("lufthansa bookingcom reisebuero hotel airbnb flixbus eurowings ryanair verkehrsbetriebe parkhaus taxi ferienwohnung autovermietung",
+              "bahn db tui bvg mvg hvv sixt easyjet uber bolt"),
+    "Restaurant": ("restaurant gaststaette gasthaus gasthof pizzeria lieferando osteria trattoria ristorante brauhaus eiscafe",
+                   "cafe imbiss mcdonalds burger bistro doener kebab sushi vapiano starbucks kfc"),
+    "Medien": ("netflix spotify zeitung buchverlag zeitschrift disneyplus audible", "verlag dazn sky"),
+    "Software": ("microsoft adobe hetzner datev openai anthropic", "google apple strato ionos software"),
+    "Steuerberater": ("steuerberat steuerkanzlei wirtschaftspruef", ""),
+    "Inkasso": ("inkasso creditreform", ""),
+    "Rechtsanwalt": ("rechtsanw anwaltskanzlei notariat", "kanzlei rae notar"),
+    "Paketdienst": ("spedition logisti deutschepost", "dhl ups dpd gls hermes post"),
+    "Autohaus": ("autohaus kfz werkstatt reifen autoteile autoservice", "adac atu tuev dekra"),
+    "Handwerker": ("elektrotechn elektroinstall malerbetrieb malermeister schreinerei tischlerei dachdecker zimmerei fliesenleger schlosserei "
+                   "gebaeudereinig holzbau metallbau trockenbau gartenbau galabau zaunbau glaserei rolladen geruestbau stuckateur "
+                   "schornsteinfeger schluesseldienst bauunternehm", "elektro maler bau fliesen"),
+    "Fitnessstudio": ("fitness mcfit yogastudio", ""),
+    "Schule": ("grundschule realschule gymnasium volkshochschule kindergarten kindertages musikschule tanzschule fahrschule", "kita schule vhs"),
+    "Hochschule": ("universitaet hochschule studentenwerk studierendenwerk", ""),
+    "Kirche": ("kirchengemeinde pfarramt pfarrei erzbistum", ""),
+    "Lotterie": ("lotterie lotto", ""),
+    "Verein": ("verein stiftung turnverein sportverein tierheim caritas diakonie johanniter malteser aerzteohnegrenzen feuerwehr", "sv tsv fc tv vfl "
+               "vfb awo drk dlrg unicef greenpeace wwf"),
 }
 _STEMS = [(stem, group) for group, (stems, _) in _KEYWORDS.items() for stem in stems.split()]
 _WHOLE = {word: group for group, (_, whole) in _KEYWORDS.items() for word in whole.split()}
-GROUP_NAMES = (*_KEYWORDS, OTHER)
+GROUP_NAMES = (*_KEYWORDS, "Kaufhaus", "Pharmafirma", OTHER)
+_FIRST_WORD_ONLY = {"stadt", "gemeinde", "markt", "kreis", "gas", "blau", "hit", "star", "expert", "strom", "bau"}      # "Stadt Freiburg", nicht "Anna Stadt"
 _NO_CATEGORY = {"", "sonstiges", "ohnekategorie", "keinekategorie", "unkategorisiert", "nichtzugeordnet", "diverses"}
 # Diese Vorsilben benutzt die App schon für anderes
 _RESERVED = {"person", "vorname", "nachname", "strasse", "ort", "plz", "stadt", "adresse", "geburtsdatum", "telefon", "versichertennr",
@@ -65,7 +100,7 @@ _RESERVED = {"person", "vorname", "nachname", "strasse", "ort", "plz", "stadt", 
 
 @dataclass
 class Rule:
-    """action "group": Text gehört zu `group`; action "remove": Text (samt folgender Nummer) entfernen."""
+    """action "group": Text gehört zu `group`; "person": ist ein Mensch; "remove": Text (samt folgender Nummer) entfernen."""
     action: str
     text: str
     group: str = ""
@@ -100,8 +135,8 @@ def company_key(name: str) -> str:
 def keyword_group(name: str) -> str | None:
     text = fold(name)
     tokens = re.findall(r"[a-z0-9&]+(?:-[a-z0-9]+)*", text)
-    for token in tokens:
-        if group := _WHOLE.get(token):
+    for n, token in enumerate(tokens):
+        if (group := _WHOLE.get(token)) and (n == 0 or token not in _FIRST_WORD_ONLY):
             return group
     squeezed = [t.replace("-", "") for t in tokens]
     for stem, group in _STEMS:
@@ -110,19 +145,59 @@ def keyword_group(name: str) -> str | None:
     return None
 
 
-def is_company(name: str) -> bool:
-    if _LEGAL.search(name):
+@lru_cache(maxsize=1)
+def directory() -> dict[str, str]:
+    """Mitgelieferte Liste bekannter Firmen: Schlüssel -> Gruppe."""
+    path = Path(__file__).parent / "daten" / "firmen.txt"
+    out: dict[str, str] = {}
+    for line in path.read_text("utf-8").splitlines() if path.exists() else ():
+        group, _, name = line.partition("\t")
+        if name:
+            key = company_key(name)
+            if out.get(key, OTHER) == OTHER:
+                out[key] = group
+    return out
+
+
+def listed_group(name: str, whole: bool = False) -> str | None:
+    """Gruppe einer bekannten Firma; ohne `whole` genügt der Anfang ("LIDL SAGT DANKE")."""
+    tokens = company_key(name).split()
+    for size in range(len(tokens), 0, -1):
+        if whole and size < len(tokens):
+            return None
+        group = directory().get(" ".join(tokens[:size]))
+        if group and (size == len(tokens) or size > 1 or len(tokens[0]) > 2):
+            return group
+    return None
+
+
+def like_person(name: str) -> bool:
+    """Sieht aus wie ein Mensch: zwei bis vier Wörter, darunter ein Vorname, nichts Firmentypisches."""
+    parts = [w for w in WORD.findall(name) if fold(w) not in ("dr", "prof", "med", "herr", "herrn", "frau", "und", "u", "eheleute", "familie")]
+    return 1 < len(parts) <= 5 and not any(c.isdigit() for c in name) and any(first_name_gender(w) is not None for w in parts)
+
+
+def is_company(name: str, person: float | None = None, company: float | None = None) -> bool:
+    """`person` und `company`: Einschätzung des zweiten Sprachmodells (0–1), falls vorhanden."""
+    if _LEGAL.search(name) or _FIRM_WORDS.search(name):
         return True
-    group = keyword_group(name)
-    if group is None:
+    if any(fold(w).startswith(s) for w in words(name) for s, _ in _STEMS) or listed_group(name, whole=True):
+        return True
+    human = like_person(name) or bool(re.match(r"\s*(?:Eheleute|Familie|Fam\.|Herrn?|Frau)\s", name, re.I))
+    if keyword_group(name) or listed_group(name):
+        # "Otto Star" oder "Bahn, Peter" sind Menschen: Kurzwörter allein genügen nur ohne Vornamen
+        return not human
+    if person is None or company is None:
         return False
-    # "Otto Star" oder "Bahn, Peter" sind Menschen: Kurzwörter allein genügen nur ohne Vornamen
-    parts = words(name)
-    stem = any(fold(w).startswith(s) for w in parts for s, _ in _STEMS)
-    return stem or not (1 < len(parts) <= 3 and any(first_name_gender(w) is not None for w in parts))
+    if human:
+        return company > 0.8 and company > 2 * person
+    known = any(w.lower() in SURNAMES or first_name_gender(w) is not None for w in WORD.findall(name))
+    return company >= person or person < (0.5 if known else 0.9)
 
 
 def matches(rule: Rule, name: str) -> bool:
+    if rule.action == "person":                     # "Falk" ist ein Mensch, "Falkensteiner GmbH" deshalb noch nicht
+        return bool(rule.text.strip()) and company_key(rule.text) == company_key(name)
     return bool(rule.text.strip()) and fold(rule.text.strip()) in fold(name)
 
 
@@ -159,15 +234,16 @@ class CompanyBook:
 
     def rule_for(self, name: str) -> Rule | None:
         """Die genaueste passende Regel."""
-        fitting = [r for r in self.project.rules if r.action == "group" and matches(r, name)]
+        fitting = [r for r in self.project.rules if r.action in ("group", "person") and matches(r, name)]
         return max(fitting, key=lambda r: len(r.text), default=None)
 
     def group_for(self, name: str, category: str = "") -> str:
-        if rule := self.rule_for(name):
+        if (rule := self.rule_for(name)) and rule.action == "group":
             return clean_group(rule.group)
         if re.sub(r"[\W_]", "", fold(category)) not in _NO_CATEGORY:
             return clean_group(category)
-        return keyword_group(name) or OTHER
+        listed = listed_group(name, whole=True)
+        return (listed if listed != OTHER else None) or keyword_group(name) or listed_group(name) or OTHER
 
     def _create(self, name: str, key: str, group: str) -> Company:
         number = max((c.number for c in self.project.companies if c.group == group), default=0) + 1
@@ -181,18 +257,22 @@ class CompanyBook:
         key = company_key(name)
         entry = self.entries.get(key)
         rule = self.rule_for(name)
-        if entry and rule and clean_group(rule.group) != entry.group:       # neue Regel gilt ab sofort
+        if entry and rule and rule.action == "group" and clean_group(rule.group) != entry.group:       # neue Regel gilt ab sofort
             self.project.companies.remove(entry)
             entry = None
         entry = entry or self._create(name.strip(), key, self.group_for(name, category))
         self.counts[key] = self.counts.get(key, 0) + 1
         return entry
 
+    def rename_rule(self, action: str, text: str, group: str = "") -> None:
+        """Korrektur des Nutzers merken; eine ältere Regel für denselben Text entfällt."""
+        self.project.rules = [r for r in self.project.rules if r.action == "remove" or company_key(r.text) != company_key(text)]
+        self.project.rules.append(Rule(action, text, group))
+
     def move(self, key: str, group: str) -> Company:
         """Vom Nutzer umgeordnet: als Regel merken."""
         old = self.entries[key]
-        self.project.rules = [r for r in self.project.rules if not (r.action == "group" and fold(r.text) == fold(old.name))]
-        self.project.rules.append(Rule("group", old.name, clean_group(group)))
+        self.rename_rule("group", old.name, clean_group(group))
         if clean_group(group) == old.group:
             return old
         self.project.companies.remove(old)
@@ -258,4 +338,4 @@ def read_rules(path: Path) -> list[Rule]:
         rules = [Rule(str(r["action"]), str(r["text"])[:200], str(r.get("group", ""))[:40]) for r in data["rules"]]
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise ValueError("Das ist keine gültige Regeldatei.") from e
-    return [r for r in rules if r.action in ("group", "remove") and r.text.strip()]
+    return [r for r in rules if r.action in ("group", "person", "remove") and r.text.strip()]

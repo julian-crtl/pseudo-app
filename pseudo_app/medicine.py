@@ -31,7 +31,7 @@ Cymbalta Lyrica Neurontin Keppra Lamictal Tegretal Ergenyl Vimpat Madopar Stalev
 Augmentan Unacid Tazobac Rocephin Zinacef Ciprobay Tavanic Avalox Klacid Zithromax Cotrim Bactrim Clont Zyvoxid
 Meronem Monuril Ferinject Venofer Ferrlecit Aranesp Neupogen Neulasta Prolia Xgeva Fosamax Dekristol Vigantol Rhophylac
 Syntocinon Arterenol Suprarenin Akrinor Boostrix Prolene Vicryl Monocryl Venflon Braunüle Monovette Xience Redon
-Vacoped Aircast Turbohaler Respimat Diskus Perfusor Eisenpräparat""")
+Hexal Ratiopharm Stada Sandoz Heumann Zentiva Aristo Teva Mylan Aliud Betapharm Puren Aurobindo Vacoped Aircast Turbohaler Respimat Diskus Perfusor Eisenpräparat""")
 
 # Tests, Zeichen, Skalen und Krankheiten nach Personen. So heißen auch Patienten: zählt nur im
 # medizinischen Zusammenhang, dafür genügt hier schon ein Befund im selben Satz.
@@ -50,7 +50,7 @@ Epley Hallpike Dix Frenzel Denver Carpenter Trousseau Chvostek Homans Payr Lisfr
 Harris Gustilo Tscherne Wagner Fontaine Rutherford Forrest Savary Miller Ranson Hinchey Goodsall Parks Virchow Murray
 Marburg Westley Ramsay Downes Silverman Ballard Perthes Köhler Freiberg Schlatter Larsen Kocher Dreyer Ludloff Hawkins
 Gerber Patte Bigliani Constant Oswestry Harris Tegner Lysholm Insall Caton Blackburne Cobb Risser Meyerding Pfirrmann
-Modic Fisher Spetzler Cushing Biot Cheyne Stokes Kussmaul Corrigan Quincke Osler Janeway Roth Duke Ewing Wilms""")
+Gaenslen Tiemann Armstrong Peyronie Fournier Kimmelstiel-Wilson Whitmore Modic Fisher Spetzler Cushing Biot Cheyne Stokes Kussmaul Corrigan Quincke Osler Janeway Roth Duke Ewing Wilms""")
 
 # Mehrteilige Bezeichnungen, auch wenn vorn ein Vorname steht
 _PHRASES = {"clark level", "lee silverman", "ann arbor", "le fort", "guillain barré", "glasgow coma", "montreal cognitive", "beck depressions",
@@ -192,6 +192,12 @@ def is_term(text: str, start: int, end: int) -> bool:
     # Kurze Großbuchstabenfolgen ("KOCH") sind für sich allein kein Beleg
     return "klar" in kinds or not any(len(w) > 1 and w[0].isupper() and w.lower() not in _NEUTRAL
                                       and not _ROMAN.fullmatch(w) for w in words)
+
+
+def eponym(text: str) -> bool:
+    """Nur Wörter, nach denen Tests oder Krankheiten heißen ("Lanz", "Wells")."""
+    words = [w.lower() for w in re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)*", text)]
+    return bool(words) and all(w in _TESTS for w in words)
 
 
 def overrides_name(text: str, start: int, end: int) -> bool:

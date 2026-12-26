@@ -341,6 +341,7 @@ class RulesDialog(Dialog):
         kind = QComboBox()
         kind.addItem("Gruppe zuordnen", "group")
         kind.addItem("Text entfernen", "remove")
+        kind.addItem("Ist ein Mensch", "person")
         kind.setCurrentIndex(kind.findData(rule.action))
         text = QLineEdit(rule.text, placeholderText="z. B. Vattenfall", maxLength=200)
         group = QLineEdit(rule.group, placeholderText="z. B. Stromanbieter", maxLength=40)
@@ -367,7 +368,7 @@ class RulesDialog(Dialog):
         for r in range(self.table.rowCount()):
             kind, text, group = self._fields(r)
             action = kind.currentData()
-            if text.text().strip() and (action == "remove" or group.text().strip()):
+            if text.text().strip() and (action != "group" or group.text().strip()):
                 out.append(companies.Rule(action, text.text().strip(), group.text().strip() if action == "group" else ""))
         return out
 

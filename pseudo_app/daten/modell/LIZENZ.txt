@@ -1,0 +1,12 @@
+Sprachmodell nobody-pii-de
+Quelle: https://huggingface.co/naeyn/nobody-pii-de (Revision 311329838bba75d974be36b042af7836f99b30fa)
+Lizenz: Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
+Grundlage: urchade/gliner_multi_pii-v1 (Apache-2.0), microsoft/mdeberta-v3-base (MIT)
+
+Geändert für diese App: in das ONNX-Format umgewandelt und Gewichte mit geringerer Genauigkeit gespeichert
+(siehe werkzeug_modell.py).
+
+Trainingsdaten: naeyn/nobody-pii-synth-de (Apache-2.0) sowie ai4privacy/pii-masking-openpii-1m,
+Ai4Privacy / Ai Suisse SA, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+
+Firmenverzeichnis (daten/firmen.txt): aus Wikidata, CC0

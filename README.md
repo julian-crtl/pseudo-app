@@ -5,15 +5,15 @@ Formate: `.xlsx`, `.xls`, `.csv`, `.docx`, `.doc` (benötigt installiertes Word)
 
 ## Herunterladen und aktualisieren
 [**Neueste Version für Windows herunterladen**](https://github.com/julian-crtl/pseudo-app/releases/latest/download/Pseudonymisierer-Setup.exe)
-(rund 660 MB, kein GitHub-Konto nötig)
+(rund 1 GB, kein GitHub-Konto nötig)
 
 Zum Aktualisieren die App schließen und die neue Datei über die alte installieren. Die App ist nicht signiert: Falls Windows
 warnt, auf „Weitere Informationen“ und dann „Trotzdem ausführen“ klicken. Die App sucht nicht selbst nach Updates, weil sie
 nie ins Internet geht.
 
 ## Ablauf in der App
-Projekt anlegen oder öffnen → Dateien/Ordner hineinziehen → Spalten prüfen (Tabellen) → Vorschläge
-prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten ansehen → Kopien speichern. Mit „Echte Namen wiederherstellen“ geht es zurück.
+Projekt anlegen oder öffnen → Dateien/Ordner hineinziehen → Spalten prüfen (Tabellen) → Rückfragen beantworten (nur wenn
+Personen verwechselt werden könnten) → Namen prüfen → PDF-Seiten ansehen → Kopien speichern. Mit „Echte Namen wiederherstellen“ geht es zurück.
 
 ## Gut zu wissen
 - Originale werden nie verändert, es entstehen immer Kopien.
@@ -27,8 +27,9 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
 - Pro Projekt lassen sich ein Quell- und ein Zielordner festlegen. Neue Dateien im Quellordner erscheinen von selbst
   in der Liste, Kopien landen ohne Nachfrage im Zielordner. Eine Kopie wird nur ersetzt, wenn sie seit dem letzten
   Durchlauf nicht verändert wurde.
-- In Word-Dokumenten sucht ein lokales Sprachmodell (spaCy `de_core_news_lg`) nach Namen. Es findet
-  nicht garantiert alle – fehlende Namen lassen sich in der App ergänzen.
+- In Texten suchen zwei lokale Sprachmodelle (spaCy `de_core_news_lg` und nobody-pii-de) nach Namen. Sind sie sich einig,
+  entscheidet die App selbst. Unsichere Funde stehen auf der Seite „Namen prüfen“ oben und werden im Zweifel ersetzt,
+  solange das Häkchen gesetzt ist. Alle Namen findet die App nicht garantiert, fehlende lassen sich dort ergänzen.
 - In PDFs werden Namen geschwärzt und das Pseudonym auf den Balken geschrieben. Text und Bildpunkte darunter
   sind gelöscht, geschwärzte PDFs lassen sich daher nicht zurückübersetzen.
 - Scans liest die App per Texterkennung. Handschrift, Unterschriften und Stempel erkennt sie nicht: dafür kann man
@@ -54,9 +55,11 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
   „Spalten prüfen“ auf „Text mit Namen“, setzt die App ihn aus seinen Teilen zusammen und durchsucht ihn. Dabei können Namen
   übersehen werden. Spalten jeder Tabelle lassen sich dort auch durchsuchen oder leeren.
 - Firmen bekommen Pseudonyme nach Gruppe („Stromanbieter_001“): nach eigenen Regeln, der Kategorie aus der Banksoftware oder
-  mitgelieferten Stichwörtern. Eigene Regeln können auch Texte entfernen; sie liegen verschlüsselt im Projekt.
+  dem mitgelieferten Firmenverzeichnis samt Stichwörtern. Hält die App einen Menschen für eine Firma oder umgekehrt, lässt
+  sich das auf der Seite „Namen prüfen“ ändern; sie merkt es sich als Regel. Eigene Regeln können auch Texte entfernen; sie
+  liegen verschlüsselt im Projekt.
 - Medizinische Fachbegriffe („Clexane“, „Morbus Crohn“, „Weber nicht lateralisiert“) werden nicht als Name
-  vorgeschlagen, sondern auf der Seite „Vorschläge prüfen“ gesammelt angezeigt. Die Wortliste stammt aus Wikidata (CC0)
+  ersetzt, sondern auf der Seite „Namen prüfen“ unter „Bleibt stehen“ gesammelt. Die Wortliste stammt aus Wikidata (CC0)
   und lässt sich mit `werkzeug_medizin.py` neu bauen.
 - Gleicher Name mit anderem Geburtsdatum: die App fragt nach. Dafür speichert sie Geburtsdaten in der
   verschlüsselten Projektdatei.
@@ -67,7 +70,7 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
 ## Entwicklung
 ```
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python hole_ocr_daten.py                  # einmalig, für die Texterkennung
+.venv/bin/python hole_sprachdaten.py                # einmalig, Texterkennung und Sprachmodell
 .venv/bin/python -m pseudo_app                      # App starten
 .venv/bin/python -m pytest -q                       # Tests
 .venv/bin/python testdaten/erzeuge_testdaten.py     # Testdateien neu erzeugen
@@ -78,6 +81,7 @@ danach im Repository unter „Releases“.
 ## Lizenz
 Der Code steht unter der AGPL-3.0 (siehe `LICENSE`), passend zur verwendeten PDF-Bibliothek PyMuPDF (AGPL-3.0).
 Die Schrift IBM Plex steht unter der SIL Open Font License (`pseudo_app/daten/schriften/LICENSE.txt`), die Fachwortliste
-stammt aus Wikidata (CC0).
+und das Firmenverzeichnis (`werkzeug_firmen.py`) stammen aus Wikidata (CC0). Das Sprachmodell nobody-pii-de steht unter der
+Apache License 2.0 (`pseudo_app/daten/modell/LIZENZ.txt`).
 
 Die App hilft beim Pseudonymisieren, findet aber nicht garantiert alle Angaben. Ergebnisse vor dem Weitergeben immer prüfen.

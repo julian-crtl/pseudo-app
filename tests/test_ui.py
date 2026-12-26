@@ -70,31 +70,24 @@ def test_whole_flow(window, tmp_path, monkeypatch):
 
     QTimer.singleShot(50, fill_project)
     w.new_project()
-    assert w.stack.currentIndex() == 1
+    assert ui.PAGES[w.stack.currentIndex()] == "files"
     w.add_paths(sorted(TESTDATEN / n for n in FILES))
     assert w.file_table.rowCount() == 6 and states(w) == ["Noch offen"] * 6
     assert w.next_button.text() == "6 Dateien pseudonymisieren"
     shot(w, "1_dateien")
     w.analyze()
-    wait_for(app, lambda: w.stack.currentIndex() == 2)
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "columns")
     shot(w, "2_spalten")
 
     w.search_names()
-    wait_for(app, lambda: w.stack.currentIndex() == 3)
-    assert [w.suggest.item(r, 1).text() for r in range(w.suggest.rowCount())] == ["Klein", "Koch"]
-    w.extra_name.setText("Homburg")
-    w.add_extra()
-    wait_for(app, lambda: "Homburg" in w.sure_list.text())
-    w.suggest.item(1, 0).setCheckState(ui.Qt.CheckState.Unchecked)
-    shot(w, "3_vorschlaege")
-    w.suggestions_done()
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "questions")
     total = len(w.questions)
     assert total >= 1 and not w.question_next.isEnabled()
     shot(w, "3_fragen")
     w.answer_boxes[0].setCurrentIndex(1)
     w._back_from_questions()                                # Antwort bleibt beim Zurückgehen erhalten
-    w.suggestions_done()
+    assert ui.PAGES[w.stack.currentIndex()] == "columns"
+    w.search_names()
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "questions")
     assert w.answer_boxes[0].currentIndex() == 1
     while ui.PAGES[w.stack.currentIndex()] == "questions":
@@ -102,14 +95,18 @@ def test_whole_flow(window, tmp_path, monkeypatch):
             box.setCurrentIndex(1)
         assert w.question_next.isEnabled()
         w.questions_done()
-    assert ui.PAGES[w.stack.currentIndex()] == "review" and w.review.rowCount() == 21
-    assert "koch" in w.resolver.project.ignored
+    assert ui.PAGES[w.stack.currentIndex()] == "review"
+    assert not w.scan.suggestions                           # beide Sprachmodelle sind sich einig: nichts Unsicheres
+    w.extra_name.setText("Homburg")                         # fehlender Name: gegebene Antworten bleiben gültig
+    w.add_extra()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "review" and any(
+        w.review.item(r, 1).text() == "Homburg" for r in range(w.review.rowCount())))
     shot(w, "4_pruefen")
     out = tmp_path / "aus"
     out.mkdir()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(out))
     w.review_done()                                      # PDF dabei: erst die Vorschau
-    assert w.stack.currentIndex() == 6
+    assert ui.PAGES[w.stack.currentIndex()] == "preview"
     view = w.page_view
     assert len(view.bars) == 5
     z = view.scale
@@ -150,7 +147,7 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     w._turn(-1)
     assert len(view.manual) == 1
     w.export()
-    wait_for(app, lambda: w.stack.currentIndex() == 7)
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "result")
     shot(w, "5_ergebnis")
     done = sorted(out.iterdir())
     assert len(done) == 6
@@ -188,7 +185,7 @@ def test_whole_flow(window, tmp_path, monkeypatch):
 
     QTimer.singleShot(50, password)
     w.project_buttons["Geschäft1"].click()
-    assert len(w.store.project.persons) == 21
+    assert len(w.store.project.persons) == 22
     w.show_files()
     assert states(w) == ["Pseudonymisiert"] * 6         # Stand ist gespeichert
 
@@ -202,7 +199,7 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     back.mkdir()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(back))
     w.restore_files()
-    wait_for(app, lambda: w.stack.currentIndex() == 7)
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "result")
     assert openpyxl.load_workbook(next(back.iterdir())).worksheets[0]["A2"].value == "Max Müller"
 
 
@@ -304,9 +301,17 @@ def test_medical_terms_are_shown(window):
     w.show_files()
     w.files = [ui.engine.load(TESTDATEN / name, Path(name), w.store.project)]
     w._searched(ui.engine.Scan(w.files, w.store.project))
-    app.processEvents()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "review")
     shot(w, "11_arztbrief")
-    assert w.term_area.isVisible() and "Clexane" in w.term_list.text()
+    assert w.term_button.isVisible() and "Clexane" in w.scan.terms
+
+    def terms():
+        d = QApplication.activeModalWidget()
+        shot(d, "11_fachbegriffe")
+        d.accept()
+
+    QTimer.singleShot(50, terms)
+    w.show_terms()
     w.resize(1000, 560)
     app.processEvents()
     assert w.extra_name.isVisible() and w.extra_name.mapTo(w, w.extra_name.rect().bottomLeft()).y() < 560
@@ -337,8 +342,6 @@ def test_address_option(window, tmp_path, monkeypatch):
     assert w.store.project.strip_metadata and "Metadaten entfernen" in w.option_button.toolTip()
     assert w.store.project.address_mode == address.CODE and w.profile_button.text() == "Kein Profil"
     w.analyze()
-    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "suggestions")
-    w.suggestions_done()
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "review")
     last = w.review.rowCount() - 1 - 3                      # danach drei Geburtsdaten
     assert w.review.item(last + 1, 3).text() == "geschwärzt" and "3 weitere Angaben" in w.review_info.text()
@@ -583,3 +586,58 @@ def test_bank_export_in_the_interface(window, tmp_path):
     group.lineEdit().editingFinished.emit()
     assert w.review.item(r, 3).text() == "Energie_001"
     assert any(x.group == "Energie" for x in w.resolver.project.rules)
+
+
+def test_unsure_names_and_corrections(window, tmp_path, monkeypatch):
+    """Unsicheres wird im Zweifel ersetzt, lässt sich abwählen; Mensch und Firma lassen sich tauschen."""
+    app, w = window
+    from docx import Document
+    from pseudo_app.detect import Suggestion
+    from pseudo_app.project import ProjectStore
+    from test_companies import HEAD, booking
+    path = tmp_path / "umsaetze.csv"
+    rows = [booking("Annegret Kessler", "1,00", "Miete"), booking("Osterloh Consulting GmbH", "2,00", "Kauf"), booking("Tim Osterloh", "3,00", "Miete")]
+    path.write_text("\r\n".join(";".join(f'"{x}"' for x in r) for r in [HEAD] + rows), "cp1252", newline="")
+    letter = tmp_path / "brief.docx"
+    d = Document()
+    d.add_paragraph("Frau Tietjen kam mit Zwackelmann zur Kontrolle.")
+    d.save(letter)
+    w.store = ProjectStore.create("Bank", "geheim123")
+    w.show_files()
+    w.paths = [(p, Path(p.name)) for p in (path, letter)]
+    w.files = [ui.engine.load(p, Path(p.name), w.store.project) for p in (path, letter)]
+    scan = ui.engine.Scan(w.files, w.store.project)
+    hit = next(h for _, h in scan.hits if h.raw == "Zwackelmann")
+    hit.sure = False                                        # unabhängig davon, wie sicher sich das Modell gerade ist
+    scan.suggestions = [Suggestion("Zwackelmann", 1, ["kam mit »Zwackelmann« zur"])]
+    monkeypatch.setattr(scan, "scan_documents", lambda: None)
+    w._searched(scan)
+    review = lambda: ui.PAGES[w.stack.currentIndex()] == "review"
+    wait_for(app, review)
+    codes = lambda: {w.review.item(r, 1).text(): w.review.item(r, 3).text() for r in range(w.review.rowCount())}
+    shot(w, "27_unsicher")
+    assert w.review.item(0, 1).text() == "Zwackelmann" and codes()["Zwackelmann"].startswith("Person_")
+    assert codes()["Osterloh Consulting GmbH"] == "Firma_001"
+    w.review.item(0, 0).setCheckState(ui.Qt.CheckState.Unchecked)
+    assert codes()["Zwackelmann"] == "bleibt stehen"
+
+    def combo(name):
+        r = list(codes()).index(name)
+        return w.review.cellWidget(r, 2).layout().itemAt(0).widget()
+    person = next(n for n in codes() if "Kessler" in n)
+    box = combo(person)                                     # Mensch -> Firma
+    box.setCurrentText("Handwerker")
+    box.activated.emit(box.currentIndex())
+    wait_for(app, lambda: review() and "Handwerker_001" in codes().values())
+    box = combo("Osterloh Consulting GmbH")                 # Firma -> Mensch
+    box.setCurrentText(ui.IS_PERSON)
+    box.activated.emit(box.currentIndex())
+    wait_for(app, lambda: review() and "Firma_001" not in codes().values())
+    assert {(r.action, r.text) for r in w.store.project.rules} == {("group", "Annegret Kessler"), ("person", "Osterloh Consulting GmbH")}
+    out = tmp_path / "aus"
+    out.mkdir()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(out))
+    w.review_done()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "result")
+    text = (out / "umsaetze.csv").read_text("cp1252")
+    assert "Handwerker_001" in text and "Osterloh" not in text and "Kessler" not in text

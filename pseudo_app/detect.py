@@ -7,9 +7,9 @@ from functools import lru_cache
 
 from rapidfuzz.distance import Levenshtein
 
-from . import medicine
+from . import medicine, ner
 from .blocks import Block
-from .lexicon import AFTER_TITLE_NOT_NAME, ROLE_WORDS, SURNAMES, first_name_gender
+from .lexicon import AFTER_TITLE_NOT_NAME, ALSO_SURNAMES, NOT_IN_NAMES, ROLE_WORDS, SURNAMES, first_name_gender
 from .names import (PhraseIndex, WORD, _PARTICLES, fold, is_placeholder, parse_name, split_people,
                     strip_titles)
 from .project import FIRST, FULL, LAST
@@ -53,6 +53,8 @@ class Hit:
     prio: int = 9                   # Quelle: 0 Tabelle, 1 bekannt, 2 Titel/Sprachmodell, ab 4 Hinweise
     titled: bool = False            # steht hinter "Herr", "Dr." usw.
     term: bool = False              # medizinischer Fachbegriff, bleibt stehen
+    model: bool = False             # nur die Sprachmodelle sind sicher, kein Titel oder bekannter Name
+    likely: bool = True             # unsicher, aber im Zweifel ersetzen
 
     @property
     def key(self) -> str:
@@ -65,7 +67,7 @@ class Suggestion:
     raw: str
     count: int = 0
     contexts: list[str] = field(default_factory=list)
-    accepted: bool = True
+    accepted: bool = True           # im Zweifel wird ersetzt
 
 
 @lru_cache(maxsize=1)
@@ -97,6 +99,8 @@ class _Finder:
         while end > start and not (text[end - 1].isalnum() or text[end - 1] == "."):
             end -= 1
         piece = text[start:end]
+        if piece.lower().startswith("beispiel") and re.search(r"\bzum\s+$", text[:start], re.I):
+            return
         # Titel und Rollenwörter gehören nicht zum Namen
         rest, _ = strip_titles(piece)
         start += len(piece) - len(rest)
@@ -115,6 +119,16 @@ class _Finder:
         if len(piece) < 2 or is_placeholder(piece) or digits and not misread \
                 or piece.lower() in ROLE_WORDS:
             return
+        if prio >= 2 and self.block.part.startswith("Tabelle"):     # Buchungstext: "Jonas Februar"
+            found = list(WORD.finditer(text, start, end))
+            while found and found[0].group().lower() in NOT_IN_NAMES:
+                found.pop(0)
+            while found and found[-1].group().lower() in NOT_IN_NAMES - ALSO_SURNAMES:
+                found.pop()
+            if not found:
+                return
+            start, end = found[0].start(), end if text[end - 1] == "." and found[-1].end() == end - 1 else found[-1].end()
+            piece = text[start:end]
         if prio >= 2 and re.search(r"stra(?:ß|ss)e$|str\.?$", piece, re.I) \
                 or prio >= 2 and _STREET.search(piece) and re.match(r"\s+\d", text[end:]):
             return                                                  # "Schäferstraße", "Lindenweg 3"
@@ -142,6 +156,77 @@ def _good_name(text: str) -> bool:
                 and first_name_gender(name.first.split()[0]) is not None)
 
 
+_JOINED = re.compile(r"\s+(?:und|u\.|&|\+|sowie)\s+|\s*/\s*|(?<=[^\W\d_]{2})(?<!\bdr)(?<!\bmed)(?<!\bprof)(?<!\bdipl)(?<!\bst)\.\s+", re.I)
+_SIGNED = re.compile(r"(?:gez\.\s*)?(?:i\.\s?[AV]\.\s*|ppa\.\s*)", re.I)
+_PERSON, _DOUBT = 0.5, 0.1
+
+
+def _entity_spans(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Das zweite Modell nimmt in Stichworten gern Nachbarwörter mit: "Miete Maerz Oma Hiltrud" -> "Hiltrud"."""
+    if m := _SIGNED.match(text, start, end):
+        start = m.end()                                     # "i. A. M. Oberhuber"
+    out, pos = [], start
+    cuts = list(_JOINED.finditer(text, start, end))
+    commas = list(re.finditer(r"\s*,\s*", text[start:end]))
+    first = WORD.findall(text[start:start + commas[0].start()]) if commas else []
+    second = WORD.findall(text[start + commas[0].end():end])[:1] if commas else []
+    if len(commas) > 1 or first and (len(first) > 1 or first_name_gender(first[0]) is not None) \
+            or second and second[0].lower() in SURNAMES and first_name_gender(second[0]) is None:
+        cuts = sorted([*cuts, *re.compile(r"\s*,\s*").finditer(text, start, end)], key=lambda m: m.start())    # Aufzählung, kein "Osterkamp, Thilo"
+    for m in [*cuts, None]:
+        a, b, pos = pos, m.start() if m else end, m.end() if m else end
+        found = [w for w in WORD.finditer(text, a, b)]
+        def aside(w) -> bool:
+            low = w.group().lower()
+            return low in NOT_IN_NAMES or w.group()[0].islower() and low not in _PARTICLES or low in ROLE_WORDS or w.group().isdigit()
+        while found and aside(found[0]):
+            found.pop(0)
+        while found and aside(found[-1]) and found[-1].group().lower() not in ALSO_SURNAMES:
+            found.pop()
+        for i, w in enumerate(found):                       # "Aylin Demirtas Rechnung 3": beim ersten fremden Wort ist Schluss
+            if i and w.group().lower() in NOT_IN_NAMES - ALSO_SURNAMES:
+                found = found[:i]
+                break
+        if found:
+            a, b = found[0].start(), found[-1].end()
+            if len(found[-1].group()) == 1 and text[b:b + 1] == ".":
+                b += 1                                      # "Svetlana M."
+            out.append((a, b))
+    return out
+
+
+def _name_words(text: str) -> bool:
+    return any(first_name_gender(w) is not None or w.lower() in SURNAMES for w in WORD.findall(text))
+
+
+def _second_opinion(finder: "_Finder", entities: list) -> None:
+    """Funde des zweiten Modells ergänzen und unsichere Funde des ersten bestätigen oder verwerfen."""
+    text = finder.block.text
+    people = [(a, b, e) for e in entities if e.is_person for a, b in _entity_spans(text, e.start, e.end)]
+    agreed = []
+    for prio, length, hit in finder.found:
+        near = [e for a, b, e in people if a < hit.end and hit.start < b]
+        score = max((e.person for e in near), default=0.0)
+        if not hit.sure:
+            firm = [e for e in entities if not e.is_person and e.company >= 0.6 and e.start < hit.end and hit.start < e.end]
+            if firm and score < _PERSON and not _good_name(hit.raw):
+                continue                                    # "Sanitätshaus Streifeneder"
+            if score >= _PERSON and _name_words(hit.raw) and not medicine.eponym(hit.raw):
+                hit.sure = hit.model = True
+            hit.likely = (score >= _DOUBT or prio < 5) and (_name_words(hit.raw) or "," not in hit.raw)
+        agreed.append((prio, length, hit))
+    finder.found = agreed
+    for a, b, e in people:
+        if e.person < _DOUBT or any(h.start <= a and b <= h.end for _, _, h in finder.found):
+            continue
+        before = len(finder.found)
+        finder.add(a, b, e.person >= _PERSON and _good_name(text[a:b]) or e.person >= 0.9 and _name_words(text[a:b]), 2)
+        for _, _, hit in finder.found[before:]:
+            hit.model = True
+            hit.likely = _name_words(hit.raw) or e.person >= 0.3 and "," not in hit.raw     # "Olumiant, Kevzara"
+            hit.sure = hit.sure and not medicine.eponym(hit.raw)
+
+
 def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ()) -> list[Hit]:
     """Alle Namen eines Dokuments.
 
@@ -157,7 +242,8 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
             extra_words.add(name.tokens[0])
 
     finders, docs = [], list(model().pipe(b.text for b in blocks))
-    for block, doc in zip(blocks, docs):
+    second = ner.cached([b.text for b in blocks], 0.05) if ner.available() else [[] for _ in blocks]
+    for block, doc, entities in zip(blocks, docs, second):
         text, f = block.text, _Finder(block)
         finders.append(f)
         if block.kind in NAME_KINDS:                        # Namensspalte in einer Word-Tabelle
@@ -220,6 +306,8 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
                 # In Buchungstexten fehlt der Satzbau, da lieber einmal zu viel vorschlagen
                 if last is not None and (last[-1].pos_ == "PROPN" or block.part.startswith("Tabelle")):
                     f.add(*m.span(), False, 5)
+        if entities or ner.available():
+            _second_opinion(f, entities)
 
     # Zweiter Durchgang: einzelne Namensteile, die im selben Dokument schon voll vorkommen
     full = [parse_name(h.raw) for f in finders for h in f.result() if h.sure]
@@ -262,6 +350,9 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
             if token.endswith("s") and token not in parts and token[:-1] in parts:
                 hit.raw, hit.end, token = hit.raw[:-1], hit.end - 1, token[:-1]
             hit.sure = hit.sure or bool(hit.gender) or token in parts and hit.kind == FULL and hit.sure
+    for hit in hits:                    # was nur die Modelle meinen, wird am Fachwortschatz geprüft
+        if hit.model and hit.sure and not hit.titled and medicine.is_term(hit.block.text, hit.start, hit.end):
+            hit.sure = False
     sure_keys = {h.key for h in hits if h.sure}
     for hit in hits:
         span = (hit.block.text, hit.start, hit.end)
@@ -285,8 +376,9 @@ def suggestions(hits: list[Hit], ignored: set[str]) -> list[Suggestion]:
     for hit in hits:
         if hit.sure or hit.term or hit.key in ignored:
             continue
-        item = found.setdefault(hit.key, Suggestion(hit.raw))
+        item = found.setdefault(hit.key, Suggestion(hit.raw, accepted=False))
         item.count += 1
+        item.accepted = item.accepted or hit.likely
         if len(item.contexts) < 3:
             item.contexts.append(context(hit))
     return sorted(found.values(), key=lambda s: -s.count)

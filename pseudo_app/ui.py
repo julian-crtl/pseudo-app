@@ -5,7 +5,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLineEdit,
@@ -13,16 +13,19 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import __version__, address, companies, details, engine, history, pdf, profiles, theme
+from .names import parse_name
 from .profiles import Settings
 from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, list_projects
 from .resolver import Resolver, german_date
 from .tables import NONE, REMOVE, SWAPPED, TEXT
-from .widgets import (
+from .widgets import (Dialog,
     DropArea, FileImage, FolderButton, NameRow, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, RestoreDialog,
     add_row, ask, button, check_item, label, make_table, row, tool)
 
 APP_NAME = "Pseudonymisierer"
-PAGES = ["start", "files", "columns", "suggestions", "questions", "review", "preview", "result"]
+OTHER_PERSON = "Eine andere Person"
+IS_PERSON, IS_COMPANY = "Ist ein Mensch", "Ist eine Firma"
+PAGES = ["start", "files", "columns", "questions", "review", "preview", "result"]
 KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (SWAPPED, "Nachname Vorname"), (FIRST, "Vorname"), (LAST, "Nachname"),
          (TEXT, "Text mit Namen"), (REMOVE, "Inhalt entfernen")]
 FILE_FILTER = "Excel, CSV, Word und PDF (*.xlsx *.xls *.csv *.docx *.doc *.pdf)"
@@ -110,7 +113,7 @@ class MainWindow(QMainWindow):
         box.addWidget(self._build_sidebar())
         box.addWidget(self.stack, 1)
         self.setCentralWidget(center)
-        for build in (self._build_start, self._build_files, self._build_columns, self._build_suggestions,
+        for build in (self._build_start, self._build_files, self._build_columns,
                       self._build_questions, self._build_review, self._build_preview, self._build_result):
             self.stack.addWidget(build())
         self._fit()
@@ -909,107 +912,44 @@ class MainWindow(QMainWindow):
 
     def _searched(self, scan: engine.Scan) -> None:
         self.scan = scan
-        if scan.documents:
-            self.show_suggestions()
-        else:
-            self.compare_names()
-
-    def _build_suggestions(self) -> Page:
-        page = Page("Vorschläge prüfen", "")
-        self.suggest_info = page.info
-        self.suggest = make_table(["", "Vielleicht ein Name", "Anzahl", "Textstelle"], {0: 44, 1: 220, 2: 76})
-        self.suggest.setWordWrap(True)
-        page.body.addWidget(self.suggest, 1)
-        self.suggest_buttons = QWidget()
-        self.suggest_buttons.setObjectName("clear")
-        buttons = row(button("Alle ankreuzen", lambda: self._check_all(True), quiet=True),
-                      button("Alle abwählen", lambda: self._check_all(False), quiet=True), None)
-        buttons.setContentsMargins(0, 0, 0, 0)
-        self.suggest_buttons.setLayout(buttons)
-        page.body.addWidget(self.suggest_buttons)
-        page.body.addWidget(label("Sicher gefunden", "strong"))
-        self.sure_list = label("", "info")
-        self.sure_list.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.term_title = label("Als medizinischer Fachbegriff erkannt, bleibt stehen", "strong")
-        self.term_list = label("", "info")
-        self.term_list.setAlignment(Qt.AlignmentFlag.AlignTop)
-        for title, text in ((None, self.sure_list), (self.term_title, self.term_list)):
-            if title:
-                page.body.addWidget(title)
-            area = QScrollArea()
-            area.setWidget(text)
-            area.setWidgetResizable(True)
-            area.setMinimumHeight(40)
-            area.setMaximumHeight(72)
-            page.body.addWidget(area)
-        self.term_area = area
-        self.extra_name = QLineEdit(placeholderText="Fehlt ein Name? Hier eintragen, z. B. Erika Beispiel")
-        self.extra_name.returnPressed.connect(self.add_extra)
-        page.body.addLayout(row(self.extra_name, button("Hinzufügen", self.add_extra)))
-        page.footer(button("Zurück", self._back_from_suggestions), None,
-                    button("Weiter", self.suggestions_done, True))
-        return page
-
-    def _back_from_suggestions(self) -> None:
-        if any(f.tables for f in self.files):
-            self._go("columns")
-        else:
-            self.show_files()
-
-    def show_suggestions(self) -> None:
-        items = self.scan.suggestions
-        self.suggest.setRowCount(len(items))
-        for r, item in enumerate(items):
-            self.suggest.setItem(r, 0, check_item(item.accepted, r))
-            for c, text in enumerate((item.raw, str(item.count), "\n".join(item.contexts)), 1):
-                self.suggest.setItem(r, c, QTableWidgetItem(text))
-                if c > 1:
-                    self.suggest.item(r, c).setForeground(QColor(theme.MUTED))
-            self.suggest.setRowHeight(r, 28 + 20 * len(item.contexts))
-        self.suggest.setVisible(bool(items))
-        self.suggest_buttons.setVisible(len(items) > 1)
-        sure = dict.fromkeys(h.raw for _, h in self.scan.hits if h.sure)
-        self.sure_list.setText(", ".join(sure) or "Noch keine Namen")
-        self.term_list.setText(", ".join(self.scan.terms))
-        for item in (self.term_title, self.term_area):
-            item.setVisible(bool(self.scan.terms))
-        self.term_title.setToolTip("Ist doch ein Name dabei, trage ihn unten ein.")
-        self.suggest_info.setText(
-            "Bei diesen Wörtern ist sich die App nicht sicher. Entferne das Häkchen, wenn es kein Name ist."
-            if items else "Es gibt keine unsicheren Funde. Prüfe nur, ob unten ein Name fehlt.")
-        self._go("suggestions")
-
-    def _check_all(self, on: bool) -> None:
-        for r in range(self.suggest.rowCount()):
-            self.suggest.item(r, 0).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
-
-    def _read_suggestions(self) -> None:
-        for r, item in enumerate(self.scan.suggestions):
-            item.accepted = self.suggest.item(r, 0).checkState() == Qt.CheckState.Checked
+        self.off: set[str] = set()              # abgewählte Zeilen der Prüfseite
+        self.proceed = False
+        self.compare_names()
 
     def add_extra(self) -> None:
+        """Vom Nutzer ergänzter Name."""
         name = self.extra_name.text().strip()
         if len(name) < 2:
             return
-        self._read_suggestions()
+        self._keep_choices()
 
         def done(count: int) -> None:
-            self.show_suggestions()
             if count:
                 self.extra_name.clear()
+                self.compare_names()
             else:
-                QMessageBox.information(self, "Nicht gefunden",
-                                        f"„{name}“ kommt in den Dokumenten nicht vor. Bitte die "
-                                        "Schreibweise prüfen.")
+                self.scan.extra.remove(name)
+                QMessageBox.information(self, "Nicht gefunden", f"„{name}“ kommt in den Dokumenten nicht vor. Bitte die Schreibweise prüfen.")
 
         self._run("Name wird gesucht …", lambda _: self.scan.add_name(name), done)
 
-    def suggestions_done(self) -> None:
-        self._read_suggestions()
-        self.compare_names()
+    def show_terms(self) -> None:
+        dialog = Dialog(self, "Bleibt stehen", 620)
+        dialog.box.addWidget(label("Diese Wörter hält die App für medizinische Fachbegriffe. Ist doch ein Name dabei, "
+                                   "trage ihn auf der Prüfseite unten ein.", "info"))
+        text = label(", ".join(self.scan.terms))
+        text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        area = QScrollArea()
+        area.setWidget(text)
+        area.setWidgetResizable(True)
+        area.setMinimumHeight(180)
+        dialog.box.addWidget(area, 1)
+        dialog.box.addLayout(row(None, button("Schließen", dialog.accept, True)))
+        dialog.exec()
 
     # ---- Rückfragen und Namen --------------------------------------------
-    def compare_names(self) -> None:
+    def compare_names(self, replay: bool = True) -> None:
+        self.replay = replay                    # False: frühere Antworten noch einmal zeigen
         self._run("Namen werden verglichen …", lambda _: self.scan.resolver(), self._compared)
 
     def _compared(self, resolver: Resolver) -> None:
@@ -1020,9 +960,15 @@ class MainWindow(QMainWindow):
     def _ask_open(self) -> None:
         """Alle offenen Fragen auf einer Seite; Folgefragen kommen in einer weiteren Runde."""
         self.questions = self.resolver.open_questions()
+        while self.questions and all(self._earlier_answer(q) is not None for q in self.questions) and self.replay:
+            for q in self.questions:            # schon einmal beantwortet, nichts Neues dazugekommen
+                self.resolver.answer(self._earlier_answer(q) or None, q)
+            self.questions = self.resolver.open_questions()
         if self.questions:
             self.round += 1
             self.show_questions()
+        elif not self.replay and not self.round:
+            self._back_from_questions()         # „Zurück“, aber es gab hier gar keine Fragen
         else:
             self.show_review()
 
@@ -1045,6 +991,17 @@ class MainWindow(QMainWindow):
         self.question_next = button("Weiter", self.questions_done, True)
         page.footer(button("Zurück", self._back_from_questions), self.question_left, None, self.question_next)
         return page
+
+    def _earlier_answer(self, question) -> int | None:
+        """Nummer der früher gewählten Person, 0 = eine andere, None = noch offen."""
+        shown = self.given.get(self._answer_key(question))
+        if shown == OTHER_PERSON:
+            return 0
+        return next((p.id for p, _ in question.candidates if self._person_text(p) == shown), None) if shown else None
+
+    @staticmethod
+    def _person_text(person) -> str:
+        return person.display + (f" (geb. {german_date(person.births[0])})" if person.births else "")
 
     @staticmethod
     def _answer_key(question) -> tuple:
@@ -1071,9 +1028,8 @@ class MainWindow(QMainWindow):
             box.setObjectName("cell")
             box.addItem("Bitte wählen", None)
             for person, _ in q.candidates:
-                birth = f" (geb. {german_date(person.births[0])})" if person.births else ""
-                box.addItem(f"{person.display}{birth}", person.id)
-            box.addItem("Eine andere Person", 0)
+                box.addItem(self._person_text(person), person.id)
+            box.addItem(OTHER_PERSON, 0)
             earlier = self.given.get(self._answer_key(q))
             if earlier is not None:             # Antwort von vorhin wieder eintragen
                 box.setCurrentIndex(max(0, next((i for i in range(1, box.count()) if (
@@ -1139,40 +1095,100 @@ class MainWindow(QMainWindow):
         self._ask_open()
 
     def _back_from_questions(self) -> None:
-        if self.scan.documents:
-            self._go("suggestions")
-        else:
+        if any(f.tables for f in self.files):
             self._go("columns")
+        else:
+            self.show_files()
 
     def _build_review(self) -> Page:
         page = Page("Namen prüfen", "")
         self.review_info = page.info
         self.review = make_table(["", "Gefunden", "Person oder Gruppe", "Pseudonym"], {0: 44, 3: 230})
         page.body.addWidget(self.review, 1)
+        self.review.itemChanged.connect(self._ticked)
+        self.extra_name = QLineEdit(placeholderText="Fehlt ein Name? Hier eintragen, z. B. Erika Beispiel")
+        self.extra_name.returnPressed.connect(self.add_extra)
+        self.term_button = button("", self.show_terms, quiet=True)
+        line = row(self.extra_name, button("Hinzufügen", self.add_extra), self.term_button)
+        line.setContentsMargins(0, 0, 0, 0)
+        self.extra_row = QWidget()
+        self.extra_row.setObjectName("clear")
+        self.extra_row.setLayout(line)
+        page.body.addWidget(self.extra_row)
         self.review_next = button("", self.review_done, True)
         page.footer(button("Zurück", self._back_from_review), None, self.review_next)
         return page
 
     def _back_from_review(self) -> None:
-        if self.scan.documents:
-            self._go("suggestions")
+        if self.given:           # Antworten noch einmal ansehen
+            self._keep_choices()
+            self.compare_names(replay=False)
         else:
-            self._go("columns")
+            self._back_from_questions()
+
+    def _row_key(self, value) -> str:
+        """Bleibt gleich, auch wenn die Personen neu nummeriert werden."""
+        if isinstance(value, int):
+            person = self.resolver.project.persons[value]
+            return f"person:{person.name.key}:{','.join(person.births)}"
+        return str(value)
+
+    def _keep_choices(self) -> bool:
+        """Häkchen merken. True, wenn sich bei den unsicheren Funden etwas geändert hat."""
+        changed, self.off = False, set()
+        for r in range(self.review.rowCount()):
+            item = self.review.item(r, 0)
+            value, on = item.data(Qt.ItemDataRole.UserRole), item.checkState() == Qt.CheckState.Checked
+            if isinstance(value, str) and value.startswith("unsicher:"):
+                found = self.scan.suggestions[int(value[9:])]
+                changed, found.accepted = changed or found.accepted != on, on
+            elif not on:
+                self.off.add(self._row_key(value))
+        self.store.project.rules = list(self.resolver.project.rules)
+        return changed
+
+    def _ticked(self, item: QTableWidgetItem) -> None:
+        value = item.data(Qt.ItemDataRole.UserRole) if item.column() == 0 else None
+        if isinstance(value, str) and value.startswith("unsicher:") and (shown := self.review.item(item.row(), 3)):
+            on = item.checkState() == Qt.CheckState.Checked
+            shown.setText((shown.data(Qt.ItemDataRole.UserRole) or "wird ersetzt") if on else "bleibt stehen")
+            shown.setForeground(QColor(theme.ACCENT if on else theme.MUTED))
+
+    def _show_unsure(self, codes: dict[str, str]) -> None:
+        """Unsichere Funde zuerst: Sie werden im Zweifel ersetzt, ein Blick genügt."""
+        for r, item in enumerate(self.scan.suggestions):
+            self.review.setItem(r, 0, check_item(item.accepted, f"unsicher:{r}"))
+            for c, text in ((1, item.raw), (2, item.contexts[0] if item.contexts else ""), (3, "")):
+                cell = QTableWidgetItem(text)
+                cell.setToolTip("\n".join(item.contexts))
+                if c == 2:
+                    cell.setForeground(QColor(theme.WARN))
+                elif c == 3:
+                    cell.setData(Qt.ItemDataRole.UserRole, codes.get(item.raw, ""))
+                    cell.setFont(theme.mono())
+                self.review.setItem(r, c, cell)
+            self._ticked(self.review.item(r, 0))
 
     def show_review(self) -> None:
         project = self.resolver.project
         spellings: dict[int, dict[str, None]] = {}
-        refs = [s.ref for hit in self.scan.cells for s in hit.segments] + [h.ref for _, h in self.scan.hits]
+        refs = [s.ref for hit in self.scan.cells for s in hit.segments] + [h.ref for _, h in self.scan.hits if h.sure]
         for ref in refs:
             if ref is not None and ref.pid is not None:
                 spellings.setdefault(ref.pid, {})[ref.raw] = None
+        raws_by_key = {parse_name(s.raw).key: s.raw for s in self.scan.suggestions}
+        codes = {raws_by_key[h.key]: project.pseudonym(h.ref.pid) for _, h in self.scan.hits
+                 if h.key in raws_by_key and h.ref is not None and h.ref.pid is not None}
+        unsure = len(self.scan.suggestions)
         book, more = self.scan.book, self.scan.details
         firms = self.scan.firms
-        extra = len(spellings) + len(book.counts) + len(more.counts)
+        extra = unsure + len(spellings) + len(book.counts) + len(more.counts)
         self.review.setRowCount(0)
         self.review.setRowCount(extra + len(firms.counts) + len(firms.removed))
+        self._show_unsure(codes)
         self._show_companies(extra)
-        for r, (pid, raws) in enumerate(sorted(spellings.items())):
+        maybe_firms = self.scan.cell_names()
+        for r, (pid, raws) in enumerate(sorted(spellings.items()), unsure):
             # Schon bekannte Personen sind in früheren Dateien ersetzt worden: nicht mehr abwählbar
             self.review.setItem(r, 0, check_item(True, pid, enabled=pid not in self.store.project.persons))
             person = project.persons[pid]
@@ -1186,8 +1202,13 @@ class MainWindow(QMainWindow):
                 elif c == 3:
                     item.setForeground(QColor(theme.ACCENT))
                     item.setFont(theme.mono())
-                self.review.setItem(r, c, item)
-        for r, number in enumerate(sorted(book.counts), len(spellings)):
+                if c != 2 or pid not in maybe_firms:
+                    self.review.setItem(r, c, item)
+            if pid in maybe_firms:
+                self._cell_box(r, shown, [IS_COMPANY, *companies.GROUP_NAMES], f"Wer oder was ist {shown}?", False,
+                               lambda box, text=maybe_firms[pid]: box.currentIndex() > 0
+                               and self._reclassify("group", text, companies.OTHER if box.currentText() == IS_COMPANY else box.currentText()))
+        for r, number in enumerate(sorted(book.counts), unsure + len(spellings)):
             entry = book.entries[number]
             # Frühere Adressen darf man abwählen: gilt dann nur für die neuen Kopien
             self.review.setItem(r, 0, check_item(number not in book.skipped, f"adresse:{number}"))
@@ -1203,7 +1224,7 @@ class MainWindow(QMainWindow):
                     item.setFont(theme.mono())
                 self.review.setItem(r, c, item)
         for r, name in enumerate(sorted(more.counts, key=lambda n: (list(details.PREFIX).index(more.entries[n].kind), more.entries[n].number)),
-                                 len(spellings) + len(book.counts)):
+                                 unsure + len(spellings) + len(book.counts)):
             entry = more.entries[name]
             self.review.setItem(r, 0, check_item(name not in more.skipped, f"angabe:{name}"))
             hidden = more.mode(entry.kind) == address.BLACK
@@ -1226,10 +1247,55 @@ class MainWindow(QMainWindow):
         if more.counts:
             found += ", 1 weitere Angabe" if len(more.counts) == 1 else f", {len(more.counts)} weitere Angaben"
         found += " gefunden. "
+        if unsure:
+            found += "Orange: Hier ist sich die App nicht sicher und ersetzt im Zweifel. "
+        for r in range(self.review.rowCount()):         # frühere Auswahl wieder eintragen
+            item = self.review.item(r, 0)
+            if self.off and item.flags() & Qt.ItemFlag.ItemIsEnabled and self._row_key(item.data(Qt.ItemDataRole.UserRole)) in self.off:
+                item.setCheckState(Qt.CheckState.Unchecked)
+        self.extra_row.setVisible(bool(self.scan.documents))
+        self.term_button.setVisible(bool(self.scan.terms))
+        self.term_button.setText(f"Bleibt stehen ({len(self.scan.terms)}) …")
         self.review_info.setText(found + (
             "Entferne das Häkchen, wenn etwas stehen bleiben soll, zum Beispiel die Adresse der eigenen Praxis."
             if book.counts or more.counts or firms.counts else "Entferne das Häkchen, falls etwas kein Name ist, zum Beispiel „Zwischensumme“."))
         self._go("review")
+        if self.proceed:                        # nur kurz neu zugeordnet, jetzt weiter wie gewünscht
+            self.proceed = False
+            self._after_review()
+
+    def _cell_box(self, r: int, current: str, choices: list[str], name: str, editable: bool, changed) -> None:
+        box = QComboBox()
+        box.setObjectName("cell")
+        box.setEditable(editable)
+        if not editable:
+            box.addItem(current)
+        box.addItems(choices)
+        box.setCurrentText(current)
+        box.setAccessibleName(name)
+        box.wheelEvent = lambda event: event.ignore()
+        box.activated.connect(lambda _: changed(box))
+        if editable:
+            box.lineEdit().editingFinished.connect(lambda: changed(box))
+        holder = QWidget()
+        holder.setObjectName("clear")
+        layout = QHBoxLayout(holder)
+        layout.setContentsMargins(0, 0, 14, 0)
+        layout.addWidget(box)
+        self.review.setCellWidget(r, 2, holder)
+
+    def _reclassify(self, action: str, text: str, group: str = "") -> None:
+        """Mensch statt Firma oder umgekehrt: als Regel merken und neu zuordnen."""
+        self.scan.firms.rename_rule(action, text, group)
+        self._keep_choices()
+        project, before = self.store.project, self.scan
+
+        def done(scan: engine.Scan) -> None:
+            self.scan = scan
+            self.compare_names()
+
+        # Erst nach dem Klick neu aufbauen, das Auswahlfeld lebt sonst noch
+        QTimer.singleShot(0, lambda: self._run("Wird neu zugeordnet …", lambda _: engine.Scan(self.files, project, before), done))
 
     def _show_companies(self, start: int) -> None:
         """Firmen mit änderbarer Gruppe, danach durch Regeln entfernte Texte."""
@@ -1245,22 +1311,7 @@ class MainWindow(QMainWindow):
                     item.setForeground(QColor(theme.ACCENT))
                     item.setFont(theme.mono())
                 self.review.setItem(r, c, item)
-            box = QComboBox()
-            box.setObjectName("cell")
-            box.setEditable(True)
-            box.addItems(groups)
-            box.setCurrentText(entry.group)
-            box.setToolTip("Gruppe wählen oder eine neue eintippen. Die App merkt sich das als Regel.")
-            box.setAccessibleName(f"Gruppe von {entry.name}")
-            box.wheelEvent = lambda event: event.ignore()
-            box.activated.connect(lambda _, k=key, b=box: self._move_company(k, b))
-            box.lineEdit().editingFinished.connect(lambda k=key, b=box: self._move_company(k, b))
-            holder = QWidget()
-            holder.setObjectName("clear")
-            layout = QHBoxLayout(holder)
-            layout.setContentsMargins(0, 0, 14, 0)
-            layout.addWidget(box)
-            self.review.setCellWidget(r, 2, holder)
+            self._cell_box(r, entry.group, [IS_PERSON, *groups], f"Gruppe von {entry.name}", True, lambda box, k=key: self._move_company(k, box))
         for r, (text, count) in enumerate(sorted(firms.removed.items()), start + len(firms.counts)):
             self.review.setItem(r, 0, check_item(True, None, enabled=False))
             for c, shown in ((1, text), (2, f"eigene Regel, {count}-mal"), (3, "entfernt")):
@@ -1270,6 +1321,10 @@ class MainWindow(QMainWindow):
 
     def _move_company(self, key: str, box: QComboBox) -> None:
         firms = self.scan.firms
+        if box.currentText() == IS_PERSON:
+            box.setCurrentText(firms.entries[key].group)
+            self._reclassify("person", firms.entries[key].name)
+            return
         if box.currentText().strip() and companies.clean_group(box.currentText()) != firms.entries[key].group:
             entry = firms.move(key, box.currentText())
             for r in range(self.review.rowCount()):
@@ -1288,6 +1343,13 @@ class MainWindow(QMainWindow):
         return {x for x in off if isinstance(x, int)}
 
     def review_done(self) -> None:
+        if self._keep_choices():                # unsicheren Fund an- oder abgewählt
+            self.proceed = True
+            self.compare_names()
+        else:
+            self._after_review()
+
+    def _after_review(self) -> None:
         if self._pdf_pages():
             self.show_preview()
         else:
@@ -1587,5 +1649,9 @@ def main() -> int:
             return 6                        # Fachwortliste fehlt
         if "Sabine Köhler" not in pdf.self_test("Gestern rief Sabine Köhler aus Bonn an."):
             return 4
+        from . import ner
+        found = ner.find(["Miete Februar Emilia Stolte", "Vattenfall Europe Sales"])
+        if not found[0] or not found[0][0].is_person or not found[1] or found[1][0].is_person or not companies.directory():
+            return 7                            # zweites Sprachmodell oder Firmenverzeichnis fehlt
         return 0 if "IBM Plex Sans" in QFontDatabase.families() and not theme.icon("plus").isNull() else 5
     return app.exec()

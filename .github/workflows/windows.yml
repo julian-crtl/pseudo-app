@@ -22,10 +22,14 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - uses: actions/cache@v4
         with:
-          path: pseudo_app/daten/Latin.traineddata
-          key: ocr-${{ hashFiles('hole_ocr_daten.py') }}
-      - name: Sprachdaten für die Texterkennung
-        run: python hole_ocr_daten.py
+          path: |
+            pseudo_app/daten/Latin.traineddata
+            pseudo_app/daten/modell/modell.onnx
+            pseudo_app/daten/modell/modell.bin
+            pseudo_app/daten/modell/tokenizer.json
+          key: sprachdaten-${{ hashFiles('hole_sprachdaten.py') }}
+      - name: Sprachdaten für Texterkennung und Namenssuche
+        run: python hole_sprachdaten.py
       - name: Tests
         run: python -m pytest -q
       - name: App bauen

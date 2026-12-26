@@ -3,6 +3,8 @@ __pycache__/
 .pytest_cache/
 build/
 pseudo_app/daten/*.traineddata
+pseudo_app/daten/modell/*
+!pseudo_app/daten/modell/LIZENZ.txt
 dist/
 .DS_Store
 # Niemals echte Daten oder Projektdateien hochladen:
