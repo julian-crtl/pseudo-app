@@ -3,8 +3,13 @@
 Die fertige App enthält die Dateien bereits und lädt selbst nie etwas aus dem Internet.
 """
 import hashlib
+import io
+import os
+import shutil
+import sys
 import time
 import urllib.request
+import zipfile
 from pathlib import Path
 
 DATEN = Path(__file__).parent / "pseudo_app" / "daten"
@@ -17,6 +22,13 @@ DATEIEN = {
     "modell/modell.bin": (MODELL + "modell.bin", "c5bfb81271e4d677e2c9b51ada351c0adf4cc7feca0dcae8a7b5e1dabf52b02a"),
     "modell/tokenizer.json": (MODELL + "tokenizer.json", "c5b8041501fcdee792b9b112dd592861f04391a24633a73fd9f05aaaf6e8eff1"),
 }
+
+
+# Führt das große Sprachmodell aus (llama.cpp, MIT-Lizenz). Das Modell selbst lädt der Installer, siehe installer.iss.
+LLAMA = ("https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-cpu-x64.zip",
+         "6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f")
+LLAMA_TEILE = ("llama-server.exe", "llama-server-impl.dll", "llama-common.dll", "llama.dll", "mtmd.dll", "ggml.dll", "ggml-base.dll", "libomp.dll")
+LAUFZEIT = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")       # fehlen auf manchen Windows-PCs
 
 
 def pruefsumme(daten: bytes) -> str:
@@ -49,3 +61,20 @@ if __name__ == "__main__":
         ziel.parent.mkdir(parents=True, exist_ok=True)
         ziel.write_bytes(daten)
         print("Geladen:", name)
+    if sys.platform == "win32":
+        daten = lade(LLAMA[0])
+        if pruefsumme(daten) != LLAMA[1]:
+            raise SystemExit("Prüfsumme stimmt nicht – llama.cpp wird nicht verwendet.")
+        ziel = DATEN / "llama"
+        ziel.mkdir(exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(daten)) as archiv:
+            for name in archiv.namelist():
+                datei = Path(name).name
+                if datei in LLAMA_TEILE or datei.startswith(("ggml-cpu-", "LICENSE")):
+                    (ziel / datei).write_bytes(archiv.read(name))
+        fehlt = [n for n in LLAMA_TEILE if not (ziel / n).exists()]
+        if fehlt:
+            raise SystemExit(f"In llama.cpp fehlt: {fehlt}")
+        for name in LAUFZEIT:
+            shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / name, ziel / name)
+        print("Geladen: llama.cpp")

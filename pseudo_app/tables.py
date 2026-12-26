@@ -21,6 +21,7 @@ SWAPPED = "swapped"         # ganzer Name, Nachname steht ohne Komma vorn: "Mül
 TEXT = "text"               # Freitext, in dem nach Namen gesucht wird
 COMPANY = "company"         # jeder Eintrag ist eine Firma
 REMOVE = "remove"           # Inhalt der Spalte wird geleert
+NAMES = (FULL, SWAPPED, FIRST, LAST)
 TABLE_SUFFIXES = {".xlsx", ".xls", ".csv"}
 
 _FULL = {"name", "namen", "vollername", "vollstaendigername", "vorundnachname", "vorundzuname",
@@ -130,6 +131,11 @@ class Column:
     note: str = ""
     ordered: bool = False   # Reihenfolge ist durch die Namen der Spalte belegt
     mixed: bool = False     # Reihenfolge von Vor- und Nachname wechselt innerhalb der Spalte
+    known: bool = False     # Der Titel ist bekannt und meint keinen Namen ("Ort", "Status")
+    remembered: bool = False    # in diesem Projekt schon einmal festgelegt
+    judged: bool = False    # von assist.py entschieden, nicht vom Nutzer
+    chosen: bool = False    # vom Nutzer umgestellt: gilt auch für die nächste Datei
+    ask: str = ""           # Grund für eine Rückfrage
 
 
 @dataclass
@@ -200,9 +206,22 @@ class Table:
             return ""
         return iso_date(self.rows[row][self.birth_col])
 
-    def detect(self, rules: dict[str, str]) -> None:
+    def set_kind(self, col: Column, kind: str) -> None:
+        """Art einer Spalte festlegen; bei ganzen Namen gleich die Reihenfolge bestimmen."""
+        col.kind, col.mixed, col.ordered = kind, False, False
+        if kind == FULL:
+            values = [v for r in range(self.data_start, len(self.rows)) if (v := self.text(r, col.index)) and v.strip()]
+            order = nameorder.column_order(values, normalize_header(col.header))
+            col.kind, col.mixed = SWAPPED if order == nameorder.LAST_FIRST else FULL, order is None
+            col.ordered = order is not None and any(map(nameorder.vote, values))
+
+    def detect(self, rules: dict[str, str], header_row: int | None = None) -> None:
+        """`header_row`: Überschrift, die keine der Regeln erkannt hat."""
         best = 0
-        for r, cells in enumerate(self.rows[:30]):
+        self.columns, self.detail_cols, self.address_cols, self.purpose_cols = [], {}, {}, []
+        self.gender_col = self.birth_col = None
+        self.header_row = -1 if header_row is None else header_row
+        for r, cells in enumerate(self.rows[:30] if header_row is None else []):
             score = sum(1 for c in cells if isinstance(c, str)
                         and (classify_header(c) or normalize_header(c) in rules))
             if score > best:
@@ -237,10 +256,10 @@ class Table:
             if not values:
                 continue
             col = Column(c, str(title).strip() or f"Spalte {get_column_letter(c + 1)}",
-                         NONE, True, list(dict.fromkeys(values))[:3])
+                         NONE, True, list(dict.fromkeys(values))[:3], known=found == "other")
             remembered = rules.get(self.rule_key(title)) if title else None
             if remembered:
-                col.kind, col.note = remembered, "wie zuletzt gewählt"
+                col.kind, col.note, col.remembered = remembered, "wie zuletzt gewählt", True
             elif self.bank and _COUNTERPARTY.fullmatch(plain[c] if c < len(plain) else ""):
                 col.kind = FULL
             elif self.bank and _PURPOSE_LIKE.fullmatch(plain[c] if c < len(plain) else ""):
@@ -255,9 +274,7 @@ class Table:
                 col.sure = False
                 col.note = "Inhalt sieht nach Namen aus – bitte prüfen"
             if col.kind in (FULL, SWAPPED):
-                order = nameorder.column_order(values, normalize_header(title))
-                col.kind, col.mixed = SWAPPED if order == nameorder.LAST_FIRST else FULL, order is None
-                col.ordered = order is not None and any(map(nameorder.vote, values))
+                self.set_kind(col, FULL)
             self.columns.append(col)
         if not {"street", "plz", "place"} & self.address_cols.keys():
             self.address_cols.pop("city", None)     # "Ort" allein kann auch ein Filialort sein

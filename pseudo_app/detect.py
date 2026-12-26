@@ -68,6 +68,8 @@ class Suggestion:
     count: int = 0
     contexts: list[str] = field(default_factory=list)
     accepted: bool = True           # im Zweifel wird ersetzt
+    settled: bool = False           # vom großen Sprachmodell oder vom Nutzer entschieden
+    chosen: bool = False            # vom Nutzer entschieden: gilt auch für spätere Dateien
 
 
 @lru_cache(maxsize=1)

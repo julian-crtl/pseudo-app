@@ -5,6 +5,9 @@ build/
 pseudo_app/daten/*.traineddata
 pseudo_app/daten/modell/*
 !pseudo_app/daten/modell/LIZENZ.txt
+pseudo_app/daten/llama/*
+!pseudo_app/daten/llama/LIZENZ.txt
+*.gguf
 dist/
 .DS_Store
 # Niemals echte Daten oder Projektdateien hochladen:

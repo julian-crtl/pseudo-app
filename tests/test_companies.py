@@ -7,6 +7,7 @@ from docx import Document
 
 from pseudo_app import companies, engine
 from pseudo_app.companies import Rule, clean_group, is_company, keyword_group
+from pseudo_app.names import parse_name
 from pseudo_app.project import Project, ProjectStore
 from pseudo_app.tables import COMPANY, REMOVE, TEXT
 
@@ -107,11 +108,15 @@ def test_modes(export, tmp_path):
     assert column(read(res[0]), "AgName1")[5] == "XXXXX" and not p.companies
 
 
-def test_other_tables_as_before_unless_chosen(tmp_path):
+def test_other_tables(tmp_path):
     rows = [["Kunde", "Bemerkung"], ["Lindqvist Consulting KG", "Ansprechpartnerin Erika Sommerfeld"], ["Max Aichinger", "Stammkunde"]]
     src = make(tmp_path / "a.xlsx", rows)
-    _, res = run([src], Project("p"), tmp_path / "a")
-    assert grid(res[0].target)[1] == ["Person_001", rows[1][1]]
+    p, res = run([src], Project("p"), tmp_path / "a")
+    assert [r[0] for r in grid(res[0].target)[1:]] == ["Firma_001", "Person_001"] and grid(res[0].target)[1][1] == rows[1][1]
+    p = Project("p")                                        # schon als Person bekannt: bleibt dabei
+    p.add_person(parse_name(rows[1][0]), rows[1][0])
+    _, res = run([src], p, tmp_path / "a2")
+    assert grid(res[0].target)[1][0] == "Person_001"
     _, res = run([src], Project("p", company_mode=companies.GROUPS, column_rules={"bemerkung": TEXT}), tmp_path / "b")
     assert grid(res[0].target)[1][0] == "Firma_001" and "Sommerfeld" not in everything_zip(res[0].target)
     _, res = run([src], Project("p", column_rules={"bemerkung": REMOVE}), tmp_path / "c")

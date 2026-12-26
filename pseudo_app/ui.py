@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QThread, QTimer, QUrl, Signal
@@ -12,7 +13,8 @@ from PySide6.QtWidgets import (
     QListWidget, QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QStackedWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import __version__, address, companies, details, engine, history, pdf, profiles, theme
+from . import __version__, address, assist, companies, details, engine, history, llm, pdf, profiles, theme
+from .llm import assistant
 from .names import parse_name
 from .profiles import Settings
 from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, list_projects
@@ -29,6 +31,17 @@ PAGES = ["start", "files", "columns", "questions", "review", "preview", "result"
 KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (SWAPPED, "Nachname Vorname"), (FIRST, "Vorname"), (LAST, "Nachname"),
          (COMPANY, "Firma"), (TEXT, "Text mit Namen"), (REMOVE, "Inhalt entfernen")]
 FILE_FILTER = "Excel, CSV, Word und PDF (*.xlsx *.xls *.csv *.docx *.doc *.pdf)"
+
+
+@dataclass
+class Point:
+    """Offener Punkt, der keine Person betrifft: eine Spalte, ein zweifelhafter Name oder die Kontonummern."""
+    raw: str
+    reason: str
+    options: list[tuple[str, object]]
+    preset: object
+    apply: object                       # bekommt den gewählten Wert
+    category: str
 
 
 class Worker(QThread):
@@ -101,6 +114,9 @@ class MainWindow(QMainWindow):
         self.load_errors: list[engine.FileResult] = []
         self.given: dict[tuple, str] = {}       # schon gegebene Antworten, überleben „Zurück“
         self.restoring = False
+        self.auto = False                       # True: nur bei Unsicherheit anhalten
+        self.points: list[Point] = []           # offene Punkte neben den Rückfragen zu Personen
+        self.base = None                        # Projektstand vor dem letzten Speichern, solange Entscheidungen geändert werden
         self.scanning = self.scan_again = False
         self.states: dict[str, str] = {}
         self.busy: QProgressDialog | None = None
@@ -268,13 +284,13 @@ class MainWindow(QMainWindow):
         page.body.addStretch(3)
         page.title.hide()
         page.info.hide()
-        page.footer(label(f"Version {__version__}", "small", wrap=False), None,
+        page.footer(label(f"Version {__version__}", "small", wrap=False), label(llm.state(), "small", wrap=False), None,
                     button("Sicherungsordner anzeigen", self.show_data_dir, quiet=True))
         return page
 
     def show_start(self) -> None:
         self.store, self.files, self.scan, self.resolver = None, [], None, None
-        self.paths, self.restoring, self.given = [], False, {}
+        self.paths, self.restoring, self.given, self.base = [], False, {}, None
         known = bool(list_projects())
         self.start_title.setText("Welches Projekt möchtest du öffnen?" if known else "Lege dein erstes Projekt an")
         self.start_info.setText(
@@ -406,6 +422,7 @@ class MainWindow(QMainWindow):
         return self.details
 
     def show_files(self) -> None:
+        self.base = None
         self.files_title.setText(self.store.project.name)
         self._show_options()
         self._update_files()
@@ -680,7 +697,7 @@ class MainWindow(QMainWindow):
 
     def edit_again(self) -> None:
         entry = self.store.project.files[self._selected()[0]]
-        self._read_files([(Path(entry.source), Path(entry.relative))], restoring=False)
+        self._read_files([(Path(entry.source), Path(entry.relative))], restoring=False, auto=False)
 
     def open_copy(self) -> None:
         if self.copy_button.isEnabled() and len(self._selected()) == 1:
@@ -773,13 +790,15 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     # ---- Einlesen und Spalten --------------------------------------------
-    def analyze(self) -> None:
+    def analyze(self, auto: bool = True) -> None:
+        """`auto`: nur anhalten, wenn etwas unklar ist; sonst Seite für Seite."""
         records = [self.store.project.files[k] for k in self._chosen()]
-        self._read_files([(Path(r.source), Path(r.relative)) for r in records], restoring=False)
+        self._read_files([(Path(r.source), Path(r.relative)) for r in records], restoring=False, auto=auto)
 
-    def _read_files(self, paths: list[tuple[Path, Path]], restoring: bool) -> None:
-        self.paths, self.restoring = paths, restoring
+    def _read_files(self, paths: list[tuple[Path, Path]], restoring: bool, auto: bool = True) -> None:
+        self.paths, self.restoring, self.auto, self.base = paths, restoring, auto and not restoring, None
         project = self.store.project
+        assistant.fresh()
 
         def job(progress):
             files, errors = [], []
@@ -789,6 +808,8 @@ class MainWindow(QMainWindow):
                 except engine.FileProblem as e:
                     errors.append(engine.FileResult(path, error=str(e)))
                 progress(i + 1)
+            if not restoring:
+                assist.judge(files, project, self.worker.status.emit)
             return files, errors
 
         self._run("Dateien werden gelesen …", job, self._analyzed, len(paths))
@@ -803,10 +824,15 @@ class MainWindow(QMainWindow):
             self._finished([])
         elif self.restoring:
             self._export_restore()
-        elif any(f.tables for f in self.files):
+        elif any(f.tables for f in self.files) and not self.auto:
             self.show_columns()
         else:
             self.search_names()
+
+    @property
+    def work(self):
+        """Projekt, auf dem gesucht wird. Beim nachträglichen Ändern der Stand vor dem letzten Speichern."""
+        return self.base or self.store.project
 
     def _build_columns(self) -> Page:
         page = Page("Spalten prüfen", "In welchen Spalten stehen Namen oder Firmen? Erkannte Spalten sind schon ausgewählt, "
@@ -833,8 +859,13 @@ class MainWindow(QMainWindow):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
         self.tree.setColumnWidth(2, 208)
         page.body.addWidget(self.tree, 1)
-        page.footer(button("Zurück", self.show_files), None, button("Weiter", self.search_names, True))
+        page.footer(button("Zurück", self.show_files), None, button("Weiter", self._columns_done, True))
         return page
+
+    def _columns_done(self) -> None:
+        for col in (c for f in self.files for t in f.tables for c in t.columns):
+            col.judged, col.ask = False, ""     # gesehen und bestätigt
+        self.search_names()
 
     def show_columns(self) -> None:
         self.tree.clear()
@@ -876,13 +907,13 @@ class MainWindow(QMainWindow):
         self._go("columns")
 
     def _set_kind(self, col, kind: str) -> None:
-        col.kind = kind
+        col.kind, col.chosen = kind, True
         # Der Verwendungszweck ist nur in Stücke geteilt: alle Teile gehören zusammen
         for table in (t for f in self.files for t in f.tables if col in t.columns):
             if col.index in table.purpose_cols:
                 for other in table.columns:
                     if other.index in table.purpose_cols and other is not col:
-                        other.kind = kind
+                        other.kind, other.chosen = kind, True
                         if box := self.kind_boxes.get(id(other)):
                             box.blockSignals(True)
                             box.setCurrentIndex(box.findData(kind))
@@ -890,7 +921,8 @@ class MainWindow(QMainWindow):
         self._update_column_warning()
 
     def _protect_accounts(self) -> None:
-        self.store.project.detail_modes[details.ACCOUNT] = details.CODE
+        for project in {id(p): p for p in (self.store.project, self.work)}.values():
+            project.detail_modes[details.ACCOUNT] = details.CODE
         self._save_list()
         self._show_options()
         self._update_column_warning()
@@ -907,14 +939,76 @@ class MainWindow(QMainWindow):
 
     # ---- Vorschläge aus Dokumenten ---------------------------------------
     def search_names(self) -> None:
-        project = self.store.project
-        self._run("Namen werden gesucht …", lambda _: engine.Scan(self.files, project), self._searched)
+        project = self.work
+
+        def job(_):
+            scan = engine.Scan(self.files, project)
+            scan.ask_model(self.worker.status.emit)
+            return scan
+
+        self._run("Namen werden gesucht …", job, self._searched)
 
     def _searched(self, scan: engine.Scan) -> None:
         self.scan = scan
         self.off: set[str] = set()              # abgewählte Zeilen der Prüfseite
         self.proceed = False
+        self.points = self._open_points() if self.auto else []
         self.compare_names()
+
+    # ---- Offene Punkte
+    def _open_points(self) -> list[Point]:
+        """Worüber sich Regeln und Sprachmodelle nicht einig sind."""
+        points = []
+        project = self.work
+        if any(t.bank for f in self.files for t in f.tables) and not project.keep_accounts \
+                and project.detail_modes.get(details.ACCOUNT, details.KEEP) == details.KEEP:
+            points.append(Point("IBAN und Kontonummern", "Die Bankdatei enthält Kontonummern. Deine Antwort gilt für das ganze Projekt.",
+                                [("Pseudonymisieren", True), ("Stehen lassen", False)], True, self._accounts_answered, "Bankdaten"))
+        for file in self.files:
+            for table in file.tables:
+                for col in (c for c in table.columns if c.ask):
+                    where = file.path.name if file.csv_format else f"{file.path.name}, {table.name}"
+                    points.append(Point(f"Spalte „{col.header}“\n{where}", f"{col.ask}\n{' · '.join(col.examples)}", [(t, k) for k, t in KINDS],
+                                        col.kind, lambda kind, table=table, col=col: self._column_answered(table, col, kind), "Spalten"))
+        for item in self.scan.suggestions:
+            if not item.accepted and not item.settled:
+                points.append(Point(item.raw, f"Vermutlich kein Name.\n{item.contexts[0] if item.contexts else ''}",
+                                    [("Ersetzen", True), ("Stehen lassen", False)], False,
+                                    lambda on, item=item: self._name_answered(item, on), "Ist das ein Name?"))
+        return points
+
+    def _accounts_answered(self, replace: bool) -> bool:
+        for project in {id(p): p for p in (self.store.project, self.work)}.values():
+            project.keep_accounts = not replace
+        if replace:
+            self._protect_accounts()
+        self._save_list()
+        return False
+
+    def _column_answered(self, table, col, kind: str) -> bool:
+        """True, wenn deshalb neu gesucht werden muss."""
+        changed = kind != col.kind
+        col.ask, col.sure, col.judged, col.chosen = "", True, False, True
+        if changed:
+            table.set_kind(col, kind)
+        return changed
+
+    def _name_answered(self, item, on: bool) -> bool:
+        item.accepted, item.settled, item.chosen = on, True, True
+        return False
+
+    def _points_done(self, values: list) -> None:
+        points, self.points = self.points, []
+        again = [p.apply(v) for p, v in zip(points, values)]
+        if any(again):
+            project, before = self.work, self.scan
+
+            def done(scan: engine.Scan) -> None:
+                self.scan = scan
+                self.compare_names()
+            self._run("Namen werden gesucht …", lambda _: engine.Scan(self.files, project, before), done)
+        else:
+            self.compare_names()                # Antworten zu Personen stehen in self.given
 
     def add_extra(self) -> None:
         """Vom Nutzer ergänzter Name."""
@@ -950,7 +1044,7 @@ class MainWindow(QMainWindow):
     # ---- Rückfragen und Namen --------------------------------------------
     def compare_names(self, replay: bool = True) -> None:
         self.replay = replay                    # False: frühere Antworten noch einmal zeigen
-        self._run("Namen werden verglichen …", lambda _: self.scan.resolver(), self._compared)
+        self._run("Namen werden verglichen …", lambda _: self.scan.resolver(self.auto), self._compared)
 
     def _compared(self, resolver: Resolver) -> None:
         self.resolver = resolver
@@ -964,7 +1058,7 @@ class MainWindow(QMainWindow):
             for q in self.questions:            # schon einmal beantwortet, nichts Neues dazugekommen
                 self.resolver.answer(self._earlier_answer(q) or None, q)
             self.questions = self.resolver.open_questions()
-        if self.questions:
+        if self.questions or self.points:
             self.round += 1
             self.show_questions()
         elif not self.replay and not self.round:
@@ -974,7 +1068,7 @@ class MainWindow(QMainWindow):
 
     def _build_questions(self) -> Page:
         page = Page("Rückfragen", "")
-        self.question_info = page.info
+        self.question_title, self.question_info = page.title, page.info
         self.kind_box = QComboBox()
         self.kind_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.kind_box.setMinimumContentsLength(24)
@@ -1009,51 +1103,33 @@ class MainWindow(QMainWindow):
         return ref.key, ref.birth, ref.prose_file
 
     def show_questions(self) -> None:
-        table = self.question_table
+        table, count = self.question_table, len(self.points) + len(self.questions)
         table.setRowCount(0)
-        table.setRowCount(len(self.questions))
+        table.setRowCount(count)
         self.answer_boxes: list[QComboBox] = []
-        for r, q in enumerate(self.questions):
+        for r, p in enumerate(self.points):
+            self._question_row(r, p.raw, p.reason, p.reason, [*p.options], next(i for i, (_, v) in enumerate(p.options, 1) if v == p.preset))
+        for r, q in enumerate(self.questions, len(self.points)):
             raw = q.raw + (f"\ngeb. {german_date(q.ref.birth)}" if q.ref.birth else "")
             reason = q.category if q.same_name else "\n".join(dict.fromkeys(reason for _, reason in q.candidates))
             if q.ref.context:
                 reason += f"\n{q.ref.context}"
-            for c, text in ((0, raw), (2, reason)):
-                item = QTableWidgetItem(text)
-                item.setToolTip(q.text)
-                if c == 2:
-                    item.setForeground(QColor(theme.MUTED))
-                table.setItem(r, c, item)
-            box = QComboBox()
-            box.setObjectName("cell")
-            box.addItem("Bitte wählen", None)
-            for person, _ in q.candidates:
-                box.addItem(self._person_text(person), person.id)
-            box.addItem(OTHER_PERSON, 0)
-            earlier = self.given.get(self._answer_key(q))
-            if earlier is not None:             # Antwort von vorhin wieder eintragen
-                box.setCurrentIndex(max(0, next((i for i in range(1, box.count()) if (
-                    box.itemText(i) == earlier)), 0)))
-            box.currentIndexChanged.connect(lambda _, i=r: self._answered(i))
-            box.setAccessibleName(f"Wer ist {q.raw}?")
-            box.wheelEvent = lambda event: event.ignore()       # beim Scrollen nichts verstellen
-            holder = QWidget()
-            holder.setObjectName("clear")
-            layout = QHBoxLayout(holder)
-            layout.setContentsMargins(0, 0, 14, 0)
-            layout.addWidget(box)
-            table.setCellWidget(r, 1, holder)
-            table.setRowHeight(r, max(56, 20 + 20 * max(raw.count("\n"), reason.count("\n")) + (38 if q.ref.context else 18)))
-            self.answer_boxes.append(box)
-        kinds = Counter(q.category for q in self.questions)
+            options = [(self._person_text(person), person.id) for person, _ in q.candidates] + [(OTHER_PERSON, 0)]
+            earlier = self.given.get(self._answer_key(q))       # Antwort von vorhin wieder eintragen
+            self._question_row(r, raw, reason, q.text, options, next((i for i, (t, _) in enumerate(options, 1) if t == earlier), 0))
+        kinds = Counter(x.category for x in self._entries())
         self.kind_box.blockSignals(True)
         self.kind_box.clear()
-        self.kind_box.addItem(f"Alle Fragen ({len(self.questions)})", "")
+        self.kind_box.addItem(f"Alle Fragen ({count})", "")
         for kind, count in kinds.most_common():
             self.kind_box.addItem(f"{kind} ({count})", kind)
         self.kind_box.blockSignals(False)
         self.kind_box.setVisible(len(kinds) > 1)
+        for item in (self.same_button, self.other_button):
+            item.setVisible(bool(self.questions))
+        self.question_title.setText("Offene Punkte" if self.points else "Rückfragen")
         self.question_info.setText(
+            "Nur hier ist sich die App nicht sicher. Vorschläge sind schon eingetragen." if self.points else
             ("Durch deine Antworten sind noch Fragen dazugekommen. " if self.round > 1 else "") +
             "Diese Namen ähneln schon bekannten Personen. Gleichartige Fragen kannst du auf einmal beantworten, "
             "einzelne danach noch ändern.")
@@ -1061,14 +1137,43 @@ class MainWindow(QMainWindow):
         self._count_open()
         self._go("questions")
 
+    def _entries(self) -> list:
+        """Alle Zeilen der Seite: erst offene Punkte, dann Rückfragen zu Personen."""
+        return [*self.points, *self.questions]
+
+    def _question_row(self, r: int, raw: str, reason: str, tip: str, options: list[tuple[str, object]], current: int) -> None:
+        for c, text in ((0, raw), (2, reason)):
+            item = QTableWidgetItem(text)
+            item.setToolTip(tip)
+            if c == 2:
+                item.setForeground(QColor(theme.MUTED))
+            self.question_table.setItem(r, c, item)
+        box = QComboBox()
+        box.setObjectName("cell")
+        box.addItem("Bitte wählen", None)
+        for text, value in options:
+            box.addItem(text, value)
+        box.setCurrentIndex(current)
+        box.currentIndexChanged.connect(lambda _: self._answered(r))
+        box.setAccessibleName(f"{raw}: Bitte wählen")
+        box.wheelEvent = lambda event: event.ignore()       # beim Scrollen nichts verstellen
+        holder = QWidget()
+        holder.setObjectName("clear")
+        layout = QHBoxLayout(holder)
+        layout.setContentsMargins(0, 0, 14, 0)
+        layout.addWidget(box)
+        self.question_table.setCellWidget(r, 1, holder)
+        self.question_table.setRowHeight(r, max(56, 38 + 20 * max(raw.count("\n"), reason.count("\n")) + (20 if len(reason) > 70 else 0)))
+        self.answer_boxes.append(box)
+
     def _filter_questions(self) -> None:
         kind = self.kind_box.currentData()
-        for r, q in enumerate(self.questions):
+        for r, q in enumerate(self._entries()):
             self.question_table.setRowHidden(r, bool(kind) and q.category != kind)
 
     def _answer_shown(self, same: bool) -> None:
         skipped = 0
-        for r, q in enumerate(self.questions):
+        for r, q in enumerate(self.questions, len(self.points)):
             if self.question_table.isRowHidden(r):
                 continue
             if same and len(q.candidates) != 1:
@@ -1081,22 +1186,26 @@ class MainWindow(QMainWindow):
 
     def _answered(self, index: int) -> None:
         box = self.answer_boxes[index]
-        self.given[self._answer_key(self.questions[index])] = box.currentText() if box.currentIndex() else ""
+        if index >= len(self.points):
+            self.given[self._answer_key(self.questions[index - len(self.points)])] = box.currentText() if box.currentIndex() else ""
         self._count_open()
 
     def _count_open(self) -> None:
         left = sum(1 for box in self.answer_boxes if box.currentIndex() == 0)
-        self.question_left.setText("Alle Fragen beantwortet" if not left else f"{left} von {len(self.questions)} offen")
+        self.question_left.setText("Alle Fragen beantwortet" if not left else f"{left} von {len(self.answer_boxes)} offen")
         self.question_next.setEnabled(left == 0)
 
     def questions_done(self) -> None:
+        if self.points:
+            self._points_done([box.currentData() for box in self.answer_boxes[:len(self.points)]])
+            return
         for q, box in zip(self.questions, self.answer_boxes):
             self.resolver.answer(box.currentData() or None, q)
         self._ask_open()
 
     def _back_from_questions(self) -> None:
-        if any(f.tables for f in self.files):
-            self._go("columns")
+        if any(f.tables for f in self.files) and not self.auto:
+            self.show_columns()
         else:
             self.show_files()
 
@@ -1142,9 +1251,11 @@ class MainWindow(QMainWindow):
             if isinstance(value, str) and value.startswith("unsicher:"):
                 found = self.scan.suggestions[int(value[9:])]
                 changed, found.accepted = changed or found.accepted != on, on
+                found.settled = found.chosen = True
             elif not on:
                 self.off.add(self._row_key(value))
-        self.store.project.rules = list(self.resolver.project.rules)
+        for project in {id(p): p for p in (self.store.project, self.work)}.values():
+            project.rules = list(self.resolver.project.rules)
         return changed
 
     def _ticked(self, item: QTableWidgetItem) -> None:
@@ -1190,7 +1301,7 @@ class MainWindow(QMainWindow):
         maybe_firms = self.scan.cell_names()
         for r, (pid, raws) in enumerate(sorted(spellings.items()), unsure):
             # Schon bekannte Personen sind in früheren Dateien ersetzt worden: nicht mehr abwählbar
-            self.review.setItem(r, 0, check_item(True, pid, enabled=pid not in self.store.project.persons))
+            self.review.setItem(r, 0, check_item(True, pid, enabled=pid not in self.work.persons))
             person = project.persons[pid]
             shown = person.display + (f" (geb. {german_date(person.births[0])})" if len(
                 project.key_index().get(person.name.key, ())) > 1 and person.births else "")
@@ -1259,6 +1370,9 @@ class MainWindow(QMainWindow):
         self.review_info.setText(found + (
             "Entferne das Häkchen, wenn etwas stehen bleiben soll, zum Beispiel die Adresse der eigenen Praxis."
             if book.counts or more.counts or firms.counts else "Entferne das Häkchen, falls etwas kein Name ist, zum Beispiel „Zwischensumme“."))
+        if self.auto:                           # nichts mehr offen: gleich weiter
+            self._after_review()
+            return
         self._go("review")
         if self.proceed:                        # nur kurz neu zugeordnet, jetzt weiter wie gewünscht
             self.proceed = False
@@ -1288,7 +1402,7 @@ class MainWindow(QMainWindow):
         """Mensch statt Firma oder umgekehrt: als Regel merken und neu zuordnen."""
         self.scan.firms.rename_rule(action, text, group)
         self._keep_choices()
-        project, before = self.store.project, self.scan
+        project, before = self.work, self.scan
 
         def done(scan: engine.Scan) -> None:
             self.scan = scan
@@ -1350,7 +1464,9 @@ class MainWindow(QMainWindow):
             self._after_review()
 
     def _after_review(self) -> None:
-        if self._pdf_pages():
+        # Digitale PDFs brauchen keinen Blick, gescannte schon: Die Texterkennung kann sich verlesen
+        scanned = any(b.ocr for f in self.files if f.is_pdf for b in f.blocks)
+        if self._pdf_pages() and (scanned or not self.auto):
             self.show_preview()
         else:
             self.export()
@@ -1534,12 +1650,16 @@ class MainWindow(QMainWindow):
     def export(self) -> None:
         folder = self._choose_folder()
         if not folder:
+            if self.auto:                       # Ordnerauswahl abgebrochen: nichts verlieren
+                self._go("review")
             return
         resolver = self.resolver
         resolver.exclude(self._unchecked())
         resolver.project.last_output = str(folder)
         # Erst die Zuordnung sichern, dann Dateien schreiben: sonst wäre sie evtl. verloren.
         previous, self.store.project = self.store.project, resolver.project
+        resolver.project.files, resolver.project.excluded = previous.files, previous.excluded
+        self.before = self.work if self.base else previous
         try:
             self.store.save()
         except OSError as e:
@@ -1552,6 +1672,7 @@ class MainWindow(QMainWindow):
 
     def _finished(self, results: list[engine.FileResult], folder: Path | None = None) -> None:
         """Stand jeder Datei im Projekt festhalten, dann Ergebnis zeigen."""
+        assistant.stop()                        # Arbeitsspeicher freigeben
         if not self.restoring:
             read = {history.key(f.path): f for f in self.files}
             for result in self.load_errors + results:
@@ -1578,8 +1699,38 @@ class MainWindow(QMainWindow):
         self.result_tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         page.body.addWidget(self.result_tree, 1)
         self.folder_button = button("Ordner öffnen", self.open_folder)
-        page.footer(None, self.folder_button, button("Zur Dateiliste", self.show_files, True))
+        self.change_button = button("Entscheidungen ändern", self.change_decisions)
+        self.change_button.setToolTip("Spalten, Namen und Firmen ansehen und die Kopien neu speichern")
+        page.footer(self.change_button, None, self.folder_button, button("Zur Dateiliste", self.show_files, True))
         return page
+
+    def change_decisions(self) -> None:
+        """Noch einmal Seite für Seite, ausgehend vom Stand vor dem Speichern. Die Kopien werden dabei ersetzt."""
+        self.auto, self.base = False, self.before
+        if any(f.tables for f in self.files):
+            self.show_columns()
+        else:
+            self.compare_names()
+
+    def _decisions(self) -> list[tuple[str, str]]:
+        """Was die App selbst entschieden hat, in Stichworten."""
+        out = []
+        names = dict(KINDS)
+        for file in self.files:
+            for table in file.tables:
+                where = file.path.name if file.csv_format else f"{file.path.name}, {table.name}"
+                changed = [f"{c.header} ({names[c.kind]})" for c in table.columns if c.kind != NONE]
+                stays = [c.header for c in table.columns if c.kind == NONE and c.index not in table.detail_cols
+                         and c.index not in table.address_cols.values()]
+                out.append((where, "Ersetzt oder durchsucht: " + (", ".join(changed) or "keine Spalte")
+                            + ("\nNicht nach Namen durchsucht: " + ", ".join(stays) if stays else "")))
+        doubt = [s.raw for s in self.scan.suggestions if s.accepted]
+        left = [s.raw for s in self.scan.suggestions if not s.accepted]
+        short = [f"{raw} = {person.display}" for raw, person in self.resolver.assumed.items()]
+        for title, items in (("Im Zweifel ersetzt", doubt), ("Bleibt stehen, vermutlich kein Name", left), ("Kurzformen zugeordnet", short)):
+            if items:
+                out.append((title, ", ".join(items[:40]) + (f" und {len(items) - 40} weitere" if len(items) > 40 else "")))
+        return out
 
     def open_folder(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.folder)))
@@ -1610,6 +1761,17 @@ class MainWindow(QMainWindow):
                 child.setToolTip(1, note)
                 item.addChild(child)
             self.result_tree.addTopLevelItem(item)
+        shown = self._decisions() if folder and not self.restoring and self.scan else []
+        self.change_button.setVisible(bool(shown))
+        if shown:
+            top = QTreeWidgetItem(["So hat die App entschieden", ""])
+            for title, text in shown:
+                child = QTreeWidgetItem([title, text])
+                for c in range(2):
+                    child.setForeground(c, QColor(theme.MUTED))
+                    child.setToolTip(c, child.text(c))
+                top.addChild(child)
+            self.result_tree.addTopLevelItem(top)
         self.result_tree.expandAll()
         self.result_tree.setColumnWidth(0, 360)
         self.result_title.setText("Fertig" if not problems else "Fertig, bitte Hinweise ansehen")
@@ -1629,10 +1791,33 @@ def make_app() -> QApplication:
     return app
 
 
+def _model_test() -> int:
+    import time
+
+    from .tables import Table
+    if not assistant.available():
+        print(llm.state(), llm.memory(), flush=True)
+        return 8
+    rows = [["Betreuung", "Mittel", "Verlauf"], ["Hannelore Strack", "Eliquis", "Rückruf"], ["Egon Wiebe", "Ramipril", "mit Herrn Reuter besprochen"],
+            ["Fritz Uhde", "Novalgin", "wartet"]]
+    table = Table("Test", rows)
+    file, begin = engine.SourceFile(Path("test.xlsx"), Path("test.xlsx"), [table]), time.monotonic()
+    table.detect({})
+    assist.judge([file], ProjectStore.create("Selbsttest", "selbsttest").project)
+    first = time.monotonic() - begin
+    groups = assist.groups(["Süwag Vertrieb AG", "Motel One", "Schreinerei Holzwurm"])
+    report = f"{[c.kind for c in table.columns]} {groups} erste Tabelle {first:.1f} s, Gruppen {time.monotonic() - begin - first:.1f} s"
+    Path("selbsttest-modell.txt").write_text(report, "utf-8")
+    assistant.stop()
+    return 0 if [c.kind for c in table.columns] == [FULL, NONE, TEXT] and groups.get("Schreinerei Holzwurm") == "Handwerker" else 9
+
+
 def main() -> int:
     app = make_app()
     window = MainWindow()
     window.show()
+    if "--selbsttest-modell" in sys.argv:   # vom Build genutzt: rechnet das große Sprachmodell nach der Installation?
+        return _model_test()
     if "--selbsttest" in sys.argv:          # vom Build genutzt: funktioniert die fertige App wirklich?
         from PySide6.QtGui import QFontDatabase
 

@@ -237,13 +237,14 @@ class CompanyBook:
         fitting = [r for r in self.project.rules if r.action in ("group", "person") and matches(r, name)]
         return max(fitting, key=lambda r: len(r.text), default=None)
 
-    def group_for(self, name: str, category: str = "") -> str:
+    def group_for(self, name: str, category: str = "", guess: str = "") -> str:
+        """`guess`: Vermutung des großen Sprachmodells, gilt nur, wenn sonst nichts passt."""
         if (rule := self.rule_for(name)) and rule.action == "group":
             return clean_group(rule.group)
         if re.sub(r"[\W_]", "", fold(category)) not in _NO_CATEGORY:
             return clean_group(category)
-        listed = listed_group(name, whole=True)
-        return (listed if listed != OTHER else None) or keyword_group(name) or listed_group(name) or OTHER
+        found = (listed_group(name, whole=True), keyword_group(name), listed_group(name), guess)
+        return next((g for g in found if g and g != OTHER), OTHER)
 
     def _create(self, name: str, key: str, group: str) -> Company:
         number = max((c.number for c in self.project.companies if c.group == group), default=0) + 1
@@ -253,14 +254,14 @@ class CompanyBook:
         self._index = None
         return entry
 
-    def learn(self, name: str, category: str = "") -> Company:
+    def learn(self, name: str, category: str = "", guess: str = "") -> Company:
         key = company_key(name)
         entry = self.entries.get(key)
         rule = self.rule_for(name)
         if entry and rule and rule.action == "group" and clean_group(rule.group) != entry.group:       # neue Regel gilt ab sofort
             self.project.companies.remove(entry)
             entry = None
-        entry = entry or self._create(name.strip(), key, self.group_for(name, category))
+        entry = entry or self._create(name.strip(), key, self.group_for(name, category, guess))
         self.counts[key] = self.counts.get(key, 0) + 1
         return entry
 

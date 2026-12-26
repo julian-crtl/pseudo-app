@@ -6,6 +6,7 @@ import io
 import itertools
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -206,12 +207,14 @@ def remember_columns(project: Project, files: list[SourceFile]) -> None:
             if table.header_row < 0:
                 continue
             for col in table.columns:
+                if col.judged and col.kind == NONE:     # nur der Nutzer legt fest, dass nie Namen drinstehen
+                    continue
                 key = table.rule_key(col.header) if normalize_header(col.header) else ""
                 automatic = classify_header(col.header)
                 named = col.kind in (FULL, SWAPPED, FIRST, LAST)
                 if key and (automatic not in (FULL, FIRST, LAST) and col.kind != NONE
                             or automatic in (FULL, FIRST, LAST, "maybe") and not named
-                            or table.bank or key in project.column_rules):
+                            or table.bank or col.chosen or key in project.column_rules):
                     # Die Reihenfolge wird bei jeder Datei neu bestimmt
                     project.column_rules[key] = FULL if col.kind == SWAPPED else col.kind
 
@@ -233,7 +236,9 @@ class Scan:
         self.book = address.Book(project, address.KEEP)     # Adressen, füllt resolver()
         self.details = details.DetailBook(project)          # Geburtsdaten, Telefon-, Versichertennummern
         self._looks = self._judge_names()
+        self._known = {k for p in project.persons.values() for k in [p.name.key] + [parse_name(a).key for a in p.aliases]}
         self._scan_tables()
+        self.groups: dict[str, str] = dict(before.groups) if before else {}      # vom großen Sprachmodell
         for file in files:
             file.cell_blocks = _cell_blocks(file)
         self._table_counts = [(ref, ref.count) for ref in self.mentions.refs.values()]
@@ -323,7 +328,9 @@ class Scan:
         if chosen:
             return companies.BLACK if mode == companies.BLACK else companies.GROUPS
         if mode == companies.AUTO:
-            mode = companies.GROUPS if table.bank else companies.AS_PERSON
+            mode = companies.GROUPS
+            if not table.bank:                              # sonst nur, was sicher eine Firma und noch keine Person ist
+                return mode if companies.is_company(text) and parse_name(text).key not in self._known else companies.AS_PERSON
         if mode == companies.AS_PERSON or companies.is_company(text, *self._looks.get(text.strip(), ())):
             return mode
         return companies.AS_PERSON
@@ -359,7 +366,7 @@ class Scan:
         for name, display in shown.values():
             if name.first_tokens:
                 known.add_name(name, display)
-        decided = {parse_name(s.raw).key: s.accepted for s in self.suggestions}
+        decided = {parse_name(s.raw).key: s for s in self.suggestions}
         self.hits, terms = [], {}
         for file in self.documents:
             blocks = file.blocks if file.blocks is not None else [b.block for b in file.cell_blocks]
@@ -375,7 +382,8 @@ class Scan:
             hit.sure = hit.sure or hit.key in sure
         self.suggestions = detect.suggestions([h for _, h in self.hits], set(self.project.ignored))
         for item in self.suggestions:
-            item.accepted = decided.get(parse_name(item.raw).key, item.accepted)
+            if old := decided.get(parse_name(item.raw).key):
+                item.accepted, item.settled, item.chosen = old.accepted, old.settled, old.chosen
 
     def add_name(self, name: str) -> int:
         """Vom Nutzer ergänzter Name. Liefert die Zahl der Fundstellen."""
@@ -384,7 +392,18 @@ class Scan:
         key = parse_name(name).key
         return sum(1 for _, h in self.hits if h.sure and parse_name(h.raw).key == key)
 
-    def resolver(self) -> Resolver:
+    def ask_model(self, status=lambda text: None) -> None:
+        """Branche unbekannter Firmen und zweifelhafte Namen vom großen Sprachmodell klären lassen, falls vorhanden."""
+        from . import assist
+        book, names = companies.CompanyBook(self.project), Counter()
+        for cell in self.company_cells:
+            if cell.mode == companies.GROUPS and companies.company_key(cell.name) not in book.entries \
+                    and cell.name not in self.groups and book.group_for(cell.name, cell.category) == companies.OTHER:
+                names[cell.name] += 1
+        self.groups |= assist.groups([n for n, _ in names.most_common()], status)
+        assist.settle(self.suggestions, status)
+
+    def resolver(self, assume: bool = False) -> Resolver:
         """Schließt die Suche ab: angenommene Funde werden zu Namensangaben."""
         accepted = {parse_name(s.raw).key for s in self.suggestions if s.accepted}
         mentions = copy.copy(self.mentions)
@@ -403,16 +422,16 @@ class Scan:
         project.ignored = [k for k in project.ignored if k not in wanted]
         for item in self.suggestions:
             key = parse_name(item.raw).key
-            if not item.accepted and key not in project.ignored:
+            if not item.accepted and item.chosen and key not in project.ignored:
                 project.ignored.append(key)
-        resolver = Resolver(project, mentions)
+        resolver = Resolver(project, mentions, assume)
         self.book = address.Book(resolver.project, project.address_mode)
         self.details = details.DetailBook(resolver.project)
         self.firms = companies.CompanyBook(resolver.project)
         self.firms.skipped = set(resolver.project.ignored_companies)
         for cell in self.company_cells:
             if cell.mode == companies.GROUPS:
-                self.firms.learn(cell.name, cell.category)
+                self.firms.learn(cell.name, cell.category, self.groups.get(cell.name, ""))
         if project.address_mode != address.KEEP or self.details.on or self.firms.rules_on:
             self._learn_other()
         return resolver

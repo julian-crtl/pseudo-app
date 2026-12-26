@@ -85,6 +85,7 @@ class Project:
     source_dir: str = ""            # neue Dateien von hier erscheinen von selbst in der Liste
     target_dir: str = ""            # Kopien landen ohne Nachfrage hier
     excluded: list[str] = field(default_factory=list)   # im Quellordner, aber bewusst entfernt
+    keep_accounts: bool = False     # Rückfrage beantwortet: IBANs in Bankdateien bleiben stehen
 
     # ---- Personen -------------------------------------------------------
     def key_index(self) -> dict[str, set[int]]:

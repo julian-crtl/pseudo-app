@@ -1,0 +1,6 @@
+Großes Sprachmodell der App (läuft nur auf diesem Computer)
+
+Modell: Qwen3.5 9B, Copyright Alibaba Cloud / Qwen-Team, Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+        Fassung: https://huggingface.co/unsloth/Qwen3.5-9B-GGUF, Datei Qwen3.5-9B-Q4_K_M.gguf, unverändert in drei Teile zerlegt.
+Programm: llama.cpp b13368, Copyright (c) 2023-2026 The ggml authors, MIT-Lizenz (https://github.com/ggml-org/llama.cpp)
+          mit LLVM OpenMP (libomp.dll), Apache License 2.0 with LLVM Exceptions, siehe LICENSE-LLVM-OpenMP

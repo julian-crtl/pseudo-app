@@ -11,7 +11,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -47,6 +47,19 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer-Bau fehlgeschlagen" }
+      - name: Installieren und großes Sprachmodell ausprobieren
+        shell: pwsh
+        run: |
+          $p = Start-Process "dist\Pseudonymisierer-Setup.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=setup.log" -PassThru
+          if (-not $p.WaitForExit(1800000)) { $p.Kill(); throw "Installation hängt" }
+          if ($p.ExitCode -ne 0) { Get-Content setup.log -Tail 60; throw "Installation fehlgeschlagen: $($p.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\Pseudonymisierer"
+          Get-ChildItem "$app\sprachmodell" -ErrorAction SilentlyContinue | Format-Table Name, Length
+          $p = Start-Process "$app\Pseudonymisierer.exe" -ArgumentList "--selbsttest-modell" -PassThru -WorkingDirectory $env:RUNNER_TEMP
+          if (-not $p.WaitForExit(900000)) { $p.Kill(); throw "Sprachmodell antwortet nicht" }
+          Get-Content "$env:RUNNER_TEMP\selbsttest-modell.txt" -Encoding utf8 -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { Get-Content setup.log -Tail 60; throw "Sprachmodell-Test fehlgeschlagen: $($p.ExitCode)" }
+          if (Get-Process llama-server -ErrorAction SilentlyContinue) { throw "Hilfsprogramm läuft nach dem Beenden weiter" }
       # Als Release statt "Artifact": die Datei ist wegen des Sprachmodells mehrere hundert MB groß.
       - name: Installationsdatei veröffentlichen
         shell: pwsh

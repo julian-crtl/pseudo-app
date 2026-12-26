@@ -1,4 +1,6 @@
 # Bauplan für PyInstaller:  pyinstaller pseudonymisierer.spec
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_all, collect_data_files, copy_metadata
 
 datas, binaries, hidden = [], [], []
@@ -13,6 +15,8 @@ datas += collect_data_files("gender_guesser")
 datas += [("pseudo_app/daten/modell", "pseudo_app/daten/modell"), ("pseudo_app/daten/firmen.txt", "pseudo_app/daten")]
 datas += [("pseudo_app/daten/Latin.traineddata", "pseudo_app/daten"), ("pseudo_app/daten/medizin.txt", "pseudo_app/daten"),
           ("pseudo_app/daten/schriften", "pseudo_app/daten/schriften"), ("pseudo_app/daten/symbole", "pseudo_app/daten/symbole")]
+if Path("pseudo_app/daten/llama/llama-server.exe").exists():        # nur unter Windows, siehe hole_sprachdaten.py
+    datas += [("pseudo_app/daten/llama", "pseudo_app/daten/llama")]
 
 a = Analysis(["pseudo_app/__main__.py"], pathex=["."], datas=datas, binaries=binaries, hiddenimports=hidden,
              excludes=["tkinter", "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", "pytest", "xlwt",

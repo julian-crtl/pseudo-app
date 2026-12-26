@@ -7,13 +7,18 @@ Formate: `.xlsx`, `.xls`, `.csv`, `.docx`, `.doc` (benötigt installiertes Word)
 [**Neueste Version für Windows herunterladen**](https://github.com/julian-crtl/pseudo-app/releases/latest/download/Pseudonymisierer-Setup.exe)
 (rund 1 GB, kein GitHub-Konto nötig)
 
+Beim ersten Mal lädt das Installationsprogramm auf Wunsch zusätzlich ein großes Sprachmodell (5,7 GB). Es braucht einen PC mit
+16 GB Arbeitsspeicher und läuft ohne Grafikkarte. Bei Updates bleibt es liegen. Ohne es funktioniert die App auch, fragt aber öfter nach.
+
 Zum Aktualisieren die App schließen und die neue Datei über die alte installieren. Die App ist nicht signiert: Falls Windows
 warnt, auf „Weitere Informationen“ und dann „Trotzdem ausführen“ klicken. Die App sucht nicht selbst nach Updates, weil sie
-nie ins Internet geht.
+nie ins Internet geht. Nur das Installationsprogramm lädt das Sprachmodell herunter, eigene Dateien werden dabei nicht übertragen.
 
 ## Ablauf in der App
-Projekt anlegen oder öffnen → Dateien/Ordner hineinziehen → Spalten prüfen (Tabellen) → Rückfragen beantworten (nur wenn
-Personen verwechselt werden könnten) → Namen prüfen → PDF-Seiten ansehen → Kopien speichern. Mit „Echte Namen wiederherstellen“ geht es zurück.
+Projekt anlegen oder öffnen → Dateien/Ordner hineinziehen → „Dateien pseudonymisieren“ → fertig. Die App hält nur an, wenn etwas
+unklar ist (Seite „Offene Punkte“) oder ein gescanntes PDF dabei ist. Die Ergebnisseite zeigt, was die App entschieden hat; über
+„Entscheidungen ändern“ lassen sich Spalten, Namen, Firmen und PDF-Seiten einzeln prüfen und die Kopien neu speichern.
+„Nur diese Datei bearbeiten“ geht von Anfang an Seite für Seite. Mit „Wiederherstellen“ geht es zurück.
 
 ## Gut zu wissen
 - Originale werden nie verändert, es entstehen immer Kopien.
@@ -30,6 +35,11 @@ Personen verwechselt werden könnten) → Namen prüfen → PDF-Seiten ansehen �
 - In Texten suchen zwei lokale Sprachmodelle (spaCy `de_core_news_lg` und nobody-pii-de) nach Namen. Sind sie sich einig,
   entscheidet die App selbst. Unsichere Funde stehen auf der Seite „Namen prüfen“ oben und werden im Zweifel ersetzt,
   solange das Häkchen gesetzt ist. Alle Namen findet die App nicht garantiert, fehlende lassen sich dort ergänzen.
+- Welche Spalten einer Tabelle Namen, Firmen oder Texte enthalten, entscheidet die App nach Titel und Inhalt. Dabei hilft das große
+  Sprachmodell Qwen3.5 9B; es ordnet auch unbekannte Firmen einer Branche zu und beurteilt zweifelhafte Namen. Es läuft nur auf
+  diesem Computer (`llama-server`, erreichbar nur für die App selbst) und wird nach jedem Durchlauf beendet.
+- Kurzformen wie „M. Müller“ ordnet die App selbst zu, wenn nur eine Person passt. Bei ähnlichen Schreibweisen (Meier/Meyer), einem
+  weiteren Vornamen oder abweichendem Geburtsdatum fragt sie.
 - In PDFs werden Namen geschwärzt und das Pseudonym auf den Balken geschrieben. Text und Bildpunkte darunter
   sind gelöscht, geschwärzte PDFs lassen sich daher nicht zurückübersetzen.
 - Scans liest die App per Texterkennung. Handschrift, Unterschriften und Stempel erkennt sie nicht: dafür kann man
@@ -84,6 +94,7 @@ danach im Repository unter „Releases“.
 Der Code steht unter der AGPL-3.0 (siehe `LICENSE`), passend zur verwendeten PDF-Bibliothek PyMuPDF (AGPL-3.0).
 Die Schrift IBM Plex steht unter der SIL Open Font License (`pseudo_app/daten/schriften/LICENSE.txt`), die Fachwortliste
 und das Firmenverzeichnis (`werkzeug_firmen.py`) stammen aus Wikidata (CC0). Das Sprachmodell nobody-pii-de steht unter der
-Apache License 2.0 (`pseudo_app/daten/modell/LIZENZ.txt`).
+Apache License 2.0 (`pseudo_app/daten/modell/LIZENZ.txt`), das große Sprachmodell Qwen3.5 9B ebenso; llama.cpp steht unter der
+MIT-Lizenz (`pseudo_app/daten/llama/LIZENZ.txt`).
 
 Die App hilft beim Pseudonymisieren, findet aber nicht garantiert alle Angaben. Ergebnisse vor dem Weitergeben immer prüfen.

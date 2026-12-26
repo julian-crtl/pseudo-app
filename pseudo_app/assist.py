@@ -1,0 +1,192 @@
+"""Entscheidet selbst, was sonst der Nutzer prüfen müsste: Spaltenarten, Firmengruppen, zweifelhafte Namen.
+
+Titelregeln und das kleine Sprachmodell (ner.py) urteilen zuerst, das große (llm.py) entscheidet mit, wenn es da ist.
+Nur wenn sie sich widersprechen, bekommt eine Spalte einen Grund in `ask` und erscheint unter „Offene Punkte“.
+"""
+from __future__ import annotations
+
+import re
+
+from . import companies, ner
+from .companies import like_person
+from .lexicon import first_name_gender
+from .llm import assistant
+from .names import is_placeholder
+from .project import FIRST, FULL, LAST
+from .tables import COMPANY, NAMES, NONE, SWAPPED, TEXT, Column, Table
+
+SAMPLES, CHUNK, LOOK = 8, 10, 400               # Beispiele je Spalte, Spalten je Anfrage, geprüfte Werte je Spalte
+SURE, MAYBE = 0.8, 0.5
+
+_COLUMNS = """Du prüfst Tabellen für den Datenschutz. Ordne jeder Spalte nach Titel und Beispielen eine Art zu:
+full: ganze Namen von Menschen (auch gemischt mit Firmen)
+first: nur Vornamen
+last: nur Nachnamen
+company: nur Firmen als Geschäftspartner oder Arbeitgeber
+text: freier Text, in dem mindestens manchmal ein Name eines Menschen vorkommt
+none: keine Namen: Nummern, Orte, Produkte, Marken, Hersteller, Diagnosen, Medikamente, Status, Text ohne Namen"""
+_HEADER = "\nkopf: Ist die gezeigte erste Zeile eine Überschrift mit Spaltentiteln (true) oder schon ein Datensatz (false)?"
+_GROUPS = """Du ordnest Zahlungspartner und Lieferanten aus deutschen Tabellen einer Branche zu. Nutze "Firma", wenn du die Branche
+nicht sicher kennst oder es ein Mensch ist. Antworte für jede Nummer."""
+_PEOPLE = """Du prüfst Textstellen für den Datenschutz. Ist das mit » « markierte Wort hier der Name eines Menschen, über den oder mit
+dem gesprochen wird? Medizinische Begriffe, Medikamente, Orte, Firmen und nach Ärzten benannte Tests sind es nicht.
+Antworte für jede Nummer mit ja oder nein."""
+
+
+def _short(text: str, limit: int = 70) -> str:
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _values(table: Table, col: Column) -> list[str]:
+    seen = dict.fromkeys(t.strip() for r in range(table.data_start, len(table.rows)) if (t := table.text(r, col.index)))
+    return [v for v in seen if not is_placeholder(v)]
+
+
+def _people(values: list[str]) -> list[tuple[float, bool]]:
+    """Wie sicher enthält jeder Wert einen Menschen, und besteht er nur aus dem Namen? Meinung des kleinen Sprachmodells."""
+    if not values or not ner.available():
+        return [(0.0, False)] * len(values)
+    from .engine import _readable_case
+    texts = [_readable_case(v[:600]) for v in values]
+    out = []
+    for text, found in zip(texts, ner.cached(texts, 0.3)):
+        best = [e for e in found if e.is_person and e.person >= MAYBE]
+        out.append((max((e.person for e in found if e.is_person), default=0.0),
+                    sum(e.end - e.start for e in best) >= 0.7 * len(text)))
+    return out
+
+
+def _samples(values: list[str], people: list[tuple[float, bool]]) -> list[str]:
+    """Die verdächtigsten Werte und dazu einige gleichmäßig verteilte."""
+    ranked = [v for (p, _), v in sorted(zip(people, values), key=lambda x: -x[0][0]) if p >= MAYBE][:SAMPLES // 2]
+    rest = [v for v in values if v not in ranked]
+    step = max(1, len(rest) // (SAMPLES - len(ranked)))
+    return ranked + rest[::step][:SAMPLES - len(ranked)]
+
+
+def _name_kind(guess: str, values: list[str]) -> str:
+    """Vorname, Nachname oder beides? Das verrät die Zahl der Wörter besser als ein Sprachmodell."""
+    single = [v for v in values if len(v.split()) == 1]
+    if len(single) < 0.7 * len(values):
+        return FULL
+    if guess in (FIRST, LAST):
+        return guess
+    known = sum(first_name_gender(v) is not None for v in single)
+    return FIRST if known > len(single) / 2 else LAST
+
+
+def _ask_model(name: str, table: Table, cols: list[tuple[Column, list[str]]]) -> tuple[dict[int, str], bool]:
+    """(Spalte -> Art, erste Zeile ist eine Überschrift)."""
+    out, header = {}, False
+    kinds = {"type": "string", "enum": [FULL, FIRST, LAST, COMPANY, TEXT, NONE]}
+    titles = ", ".join(_short(c.header, 30) for c in table.columns[:60])
+    for at in range(0, len(cols), CHUNK):
+        part = cols[at:at + CHUNK]
+        question = at == 0 and table.header_row < 0 and len(table.rows) > 1
+        fields = ({"kopf": {"type": "boolean"}} if question else {}) | {f"s{c.index}": kinds for c, _ in part}
+        lines = [f"Tabelle „{_short(name, 60)}“. Alle Spalten: {titles}"]
+        if question:
+            lines = [f"Tabelle „{_short(name, 60)}“ ohne bekannte Titel.", "Erste Zeile: " + " | ".join(_short(str(v), 40) for v in table.rows[0][:30] if v is not None)]
+        lines += [f"s{c.index} „{_short(c.header, 40)}“: " + " | ".join(map(_short, values)) for c, values in part]
+        answer = assistant.ask(_COLUMNS + (_HEADER if question else ""), "\n".join(lines),
+                               {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}, 60 + 12 * len(part))
+        if answer:
+            header = header or answer.get("kopf") is True
+            out |= {c.index: answer[f"s{c.index}"] for c, _ in part if answer.get(f"s{c.index}") in kinds["enum"]}
+    return out, header
+
+
+def _decide(col: Column, guess: str | None, values: list[str], people: list[tuple[float, bool]], firms: bool) -> tuple[str, str]:
+    """(Art, Grund für eine Rückfrage). `guess` ist die Meinung des großen Modells, None = nicht gefragt."""
+    share = sum(p >= MAYBE for p, _ in people) / len(people)
+    whole = sum(w for _, w in people) / len(people)
+    if col.kind in NAMES and col.sure:
+        if guess == NONE and share < 0.3:
+            return col.kind, "Der Titel klingt nach Namen, der Inhalt nicht."
+        return col.kind, ""
+    if guess in (FULL, FIRST, LAST):
+        kind = _name_kind(guess, values)
+        # Titel wie „Ort“ oder „Notiz“ und kaum Namen: nur durchsuchen statt jeden Eintrag zu ersetzen
+        return TEXT if col.known and whole < 0.3 or share >= 0.5 and whole < 0.2 else kind, ""
+    if guess == COMPANY:
+        if sum(map(like_person, values)) >= 0.3 * len(values):                                # auch Menschen dabei: jeder Eintrag wird einzeln beurteilt
+            return FULL, ""
+        return (COMPANY if firms else TEXT if share else NONE), ""
+    if guess == TEXT:
+        return TEXT, ""                                 # wird durchsucht, ersetzt werden nur gefundene Namen
+    clear = any(p >= SURE and like_person(v) for (p, _), v in zip(people, values))
+    if guess == NONE:
+        return (TEXT if clear and share < 0.7 else NONE), ""
+    # Ohne großes Modell: das kleine urteilt mit, bei Widerspruch wird gefragt
+    if whole >= 0.7:
+        kind = _name_kind("", values)                   # einzelne Wörter können auch Medikamente oder Orte sein
+        return kind, "" if kind == FULL and not col.known else "Der Inhalt sieht nach Namen aus, der Titel ist unklar."
+    if not col.sure:
+        return (col.kind if col.kind != NONE or whole < 0.3 else FULL), "Die App ist sich nicht sicher, ob hier Namen stehen."
+    return (TEXT if any(p >= 0.6 for p, _ in people) else NONE), ""
+
+
+def judge(files, project, status=lambda text: None) -> None:
+    """Arten aller Spalten festlegen, die nicht schon bekannt sind."""
+    tables = [(f, t) for f in files for t in f.tables]
+    firms = project.company_mode not in (companies.KEEP, companies.AS_PERSON)
+    for number, (file, table) in enumerate(tables, 1):
+        status(f"Spalten werden verstanden: Tabelle {number} von {len(tables)}")
+        name = file.path.stem if file.csv_format else f"{file.path.stem}, {table.name}"
+        for attempt in range(2):
+            special = set(table.detail_cols) | set(table.address_cols.values())
+            todo = []
+            for col in table.columns:
+                values = [] if col.remembered or col.index in special or table.bank and col.kind != NONE else _values(table, col)[:LOOK]
+                if values and any(sum(c.isalpha() for c in v) > 1 for v in values):
+                    todo.append((col, values, _people(values)))
+            answers, header = _ask_model(name, table, [(c, _samples(v, p)) for c, v, p in todo]) if todo and assistant.available() else ({}, False)
+            if header and attempt == 0:                 # Titel, die keine Regel kennt: noch einmal mit Überschrift
+                table.detect(project.column_rules, header_row=0)
+                continue
+            break
+        for col, values, people in todo:
+            kind, col.ask = _decide(col, answers.get(col.index), values, people, firms)
+            col.judged = True
+            if kind != col.kind and not (kind == FULL and col.kind == SWAPPED):
+                table.set_kind(col, kind)
+            if col.ask:
+                col.sure, col.note = False, col.ask
+            elif not col.sure:
+                col.sure, col.note = True, ""
+
+
+def groups(names: list[str], status=lambda text: None) -> dict[str, str]:
+    """Branche unbekannter Firmen. Ist das große Modell nicht da, bleibt es bei „Firma“."""
+    out: dict[str, str] = {}
+    size = 15
+    for at in range(0, len(names), size):
+        if not assistant.available():
+            break
+        status(f"Firmen werden zugeordnet: {at + 1} bis {min(at + size, len(names))} von {len(names)}")
+        part = names[at:at + size]
+        kind = {"type": "string", "enum": list(companies.GROUP_NAMES)}
+        fields = {f"n{n}": kind for n in range(1, len(part) + 1)}
+        answer = assistant.ask(_GROUPS + "\nBranchen: " + ", ".join(companies.GROUP_NAMES),
+                               "\n".join(f"n{n}: {_short(name)}" for n, name in enumerate(part, 1)),
+                               {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}, 40 + 16 * len(part))
+        out |= {name: answer[f"n{n}"] for n, name in enumerate(part, 1) if answer and answer.get(f"n{n}") in companies.GROUP_NAMES}
+    return out
+
+
+def settle(suggestions, status=lambda text: None) -> None:
+    """Zweifelhafte Namen, die sonst stehen blieben: Das große Modell liest den Satz dazu."""
+    todo = [s for s in suggestions if not s.accepted and not s.settled]
+    size = 10
+    for at in range(0, len(todo), size):
+        if not assistant.available():
+            break
+        status("Zweifelhafte Namen werden geprüft …")
+        part = todo[at:at + size]
+        fields = {f"n{n}": {"type": "string", "enum": ["ja", "nein"]} for n in range(1, len(part) + 1)}
+        answer = assistant.ask(_PEOPLE, "\n".join(f"n{n}: {' / '.join(s.contexts[:2])}" for n, s in enumerate(part, 1)),
+                               {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}, 30 + 8 * len(part))
+        for n, s in enumerate(part, 1):
+            if answer and answer.get(f"n{n}") in ("ja", "nein"):
+                s.accepted, s.settled = answer[f"n{n}"] == "ja", True

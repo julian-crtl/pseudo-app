@@ -165,7 +165,7 @@ def address_combo(current: str = address.KEEP) -> QComboBox:
 
 def company_combo() -> QComboBox:
     box = QComboBox()
-    for text, mode in (("Automatisch (in Bankdateien nach Gruppen)", companies.AUTO), ("Nach Gruppen (Stromanbieter_001)", companies.GROUPS),
+    for text, mode in (("Automatisch (nach Gruppen)", companies.AUTO), ("Nach Gruppen (Stromanbieter_001)", companies.GROUPS),
                        ("Wie Personen (Person_001)", companies.AS_PERSON), ("Stehen lassen", companies.KEEP), ("Schwärzen", companies.BLACK)):
         box.addItem(text, mode)
     return box

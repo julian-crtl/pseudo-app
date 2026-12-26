@@ -45,6 +45,12 @@ def guessed_gender(person: Person) -> str:
     return person.gender or (first_name_gender(first[0]) or "" if first else "")
 
 
+# Gründe, bei denen eine einzige passende Person gemeint sein dürfte. Nicht dabei: Tippfehler (Meier ist nicht Meyer)
+# und weitere Vornamen (Anna und Anna Maria Schneider können zwei Menschen sein).
+SHORT_FORMS = {"Es ist nur der Nachname angegeben", "Der Vorname ist abgekürzt",
+               "Es ist nur ein Teil des Nachnamens angegeben", "Es ist nur der Vorname angegeben"}
+
+
 class Mentions:
     """Sammelt Namensangaben und fasst gleichbedeutende zusammen."""
 
@@ -92,7 +98,10 @@ def german_date(iso: str) -> str:
 class Resolver:
     """Arbeitet auf einer Kopie des Projekts. Der Aufrufer übernimmt sie erst am Schluss."""
 
-    def __init__(self, project: Project, mentions: Mentions):
+    def __init__(self, project: Project, mentions: Mentions, assume: bool = False):
+        """`assume`: Kurzformen ohne Rückfrage zuordnen, wenn nur eine Person in Frage kommt."""
+        self.assume = assume
+        self.assumed: dict[str, Person] = {}        # Kurzform -> zugeordnete Person
         self.project = project.clone()
         self._keys = self.project.key_index()
         self._by_token: dict[str, set[int]] = defaultdict(set)
@@ -216,6 +225,9 @@ class Resolver:
         if earlier := self.project.decisions.get(ref.key):
             if earlier[0] in self.project.persons and {p.id for p, _ in found} <= set(earlier):
                 return self.project.persons[earlier[0]]
+        if self.assume and len(found) == 1 and found[0][1].split(" – ")[0] in SHORT_FORMS:
+            self.assumed[ref.shown] = found[0][0]
+            return found[0][0]
         place = f" im Dokument „{ref.prose_file}“" if ref.prose_file else ""
         sentence = f"\n\n{ref.context}" if ref.context else ""
         return Question(ref.shown, f"Der Name kommt {times}{place} vor und ähnelt einem bekannten "

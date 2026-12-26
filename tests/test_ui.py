@@ -75,7 +75,7 @@ def test_whole_flow(window, tmp_path, monkeypatch):
     assert w.file_table.rowCount() == 6 and states(w) == ["Noch offen"] * 6
     assert w.next_button.text() == "6 Dateien pseudonymisieren"
     shot(w, "1_dateien")
-    w.analyze()
+    w.analyze(auto=False)
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "columns")
     shot(w, "2_spalten")
 
@@ -267,7 +267,7 @@ def test_source_and_target_folder(window, tmp_path, monkeypatch):
     for r in range(2):
         w.file_table.item(r, 0).setCheckState(ui.Qt.CheckState.Checked)
     idle()
-    w.analyze()
+    w.analyze(auto=False)
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "columns")
     w.search_names()
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "review")
@@ -341,7 +341,7 @@ def test_address_option(window, tmp_path, monkeypatch):
     w.edit_options()
     assert w.store.project.strip_metadata and "Metadaten entfernen" in w.option_button.toolTip()
     assert w.store.project.address_mode == address.CODE and w.profile_button.text() == "Kein Profil"
-    w.analyze()
+    w.analyze(auto=False)
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "review")
     last = w.review.rowCount() - 1 - 3                      # danach drei Geburtsdaten
     assert w.review.item(last + 1, 3).text() == "geschwärzt" and "3 weitere Angaben" in w.review_info.text()
