@@ -30,6 +30,7 @@ class Settings:
     birth: str = details.KEEP
     phone: str = details.KEEP
     insurance: str = details.KEEP
+    account: str = details.KEEP
     strip_metadata: bool = False
 
     @classmethod
@@ -47,7 +48,7 @@ class Settings:
         """Aus einer Datei: nur bekannte Werte annehmen."""
         modes = {details.KEEP, details.CODE, details.BLACK}
         allowed = {"style": {STYLE_CODE, STYLE_FAKE}, "address_mode": modes, "birth": modes | {details.YEAR},
-                   "phone": modes, "insurance": modes, "strip_metadata": {True, False}}
+                   "phone": modes, "insurance": modes, "account": modes, "strip_metadata": {True, False}}
         if not isinstance(data, dict):
             raise ProfileError("Die Datei enthält keine gültigen Einstellungen.")
         for key, value in data.items():

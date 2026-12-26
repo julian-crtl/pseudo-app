@@ -7,7 +7,7 @@ from pseudo_app import address, details, profiles
 from pseudo_app.profiles import ProfileError, Settings
 from pseudo_app.project import Project, data_dir
 
-LETTER = Settings("fake", address.CODE, details.YEAR, details.CODE, details.BLACK, True)
+LETTER = Settings("fake", address.CODE, details.YEAR, details.CODE, details.BLACK, details.CODE, True)
 
 
 def test_nothing_is_shipped():
@@ -67,4 +67,5 @@ def test_damaged_store_is_kept_aside():
 def test_summary():
     assert Settings().summary() == "Namen als Nummern"
     assert LETTER.summary() == ("Namen als Ersatznamen, Adressen pseudonymisieren, Geburtsdaten nur Jahr, "
-                                "Telefonnummern pseudonymisieren, Versichertennummern schwärzen, Metadaten entfernen")
+                                "Telefonnummern pseudonymisieren, Versichertennummern schwärzen, "
+                                "Bankverbindungen pseudonymisieren, Metadaten entfernen")

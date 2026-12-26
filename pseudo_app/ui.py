@@ -1168,12 +1168,12 @@ class MainWindow(QMainWindow):
                     item.setForeground(QColor(theme.ACCENT))
                     item.setFont(theme.mono())
                 self.review.setItem(r, c, item)
-        for r, name in enumerate(sorted(more.counts, key=lambda n: (details.KINDS.index(more.entries[n].kind), more.entries[n].number)),
+        for r, name in enumerate(sorted(more.counts, key=lambda n: (list(details.PREFIX).index(more.entries[n].kind), more.entries[n].number)),
                                  len(spellings) + len(book.counts)):
             entry = more.entries[name]
             self.review.setItem(r, 0, check_item(name not in more.skipped, f"angabe:{name}"))
             hidden = more.mode(entry.kind) == address.BLACK
-            for c, text in enumerate((entry.value, details.PREFIX[entry.kind].replace("nr", "nummer").replace("Telefon", "Telefonnummer"),
+            for c, text in enumerate((entry.value, details.NAMES[entry.kind],
                                       "geschwärzt" if hidden else more.render(name)), 1):
                 item = QTableWidgetItem(text)
                 item.setToolTip(text)

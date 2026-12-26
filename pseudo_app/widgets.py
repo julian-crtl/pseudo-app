@@ -234,13 +234,14 @@ class OptionsDialog(Dialog):
         self.detail_boxes = {kind: mode_combo(f"{details.PREFIX[kind]}_001") for kind in details.KINDS}
         self.detail_boxes[details.BIRTH].insertItem(2, "Nur das Jahr behalten (1951)", details.YEAR)
         form = QFormLayout()
-        form.setSpacing(8)
+        form.setSpacing(6)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         rows = [("Name des Profils", self.name_edit)] if name is not None else []
         rows += [("Namen ersetzen durch", self.style_box), ("Adressen", self.address_box)]
         for text, field in rows + [(details.TITLES[k], box) for k, box in self.detail_boxes.items()]:
+            field.setObjectName("compact")          # sechs Zeilen müssen auf kleine Laptops passen
             caption = label(text, "strong", wrap=False)
-            caption.setMinimumHeight(42)
+            caption.setMinimumHeight(36)
             caption.setBuddy(field)
             form.addRow(caption, field)
         self.box.addLayout(form)

@@ -42,6 +42,11 @@ _ADDRESS = {**dict.fromkeys(("strasse", "strassehausnummer", "strassehausnr", "s
 _PHONE = re.compile(r"(?:tel|telefon|fon|mobil|mobiltelefon|mobilfunk|handy|fax|telefax|festnetz|rufnummer|durchwahl)"
                     r"(?:nr|nummer|privat|dienstlich|mobil|festnetz)*")
 _INSURANCE = re.compile(r"(?:versicherten|(?:kranken|sozial|renten)?versicherungs|mitglieds|vers|kv|sv|rv)(?:nr|nummer)|kvnr|rvnr|svnr|vnr")
+_ACCOUNT = re.compile(r".*iban.*|(?:ag|qk|gegen|auftraggeber|empfaenger)?(?:konto|kto)(?:nr|nummer)?|kreditkarte(?:nnummer)?")
+_BANK = re.compile(r"(?:ag|qk)?(?:blz|bic|bankleitzahl)|bicswift(?:code)?|swift(?:code|bic)?")
+_CREDITOR = re.compile(r"glaeubiger(?:id|identifikation(?:snummer)?)?|creditorid")
+_MANDATE = re.compile(r"mandats?(?:referenz|ref|nr|nummer)")
+_PURPOSE = {"vwz", "verwendungszweck", "verwendungszweckzeile"}
 _GENDER = {"geschlecht", "gender", "sex", "anrede"}
 _OTHER = re.compile(r"(?:geb|geburt|datum|adresse|strasse|ort|plz|telefon|tel|mail|email|betrag|"
                     r"nr|nummer|id|bemerkung|notiz|status|alter|preis|summe|land|stadt).*")
@@ -131,6 +136,7 @@ class Table:
     gender_col: int | None = None
     birth_col: int | None = None
     address_cols: dict[str, int] = field(default_factory=dict)      # Art -> Spalte
+    purpose_cols: list[int] = field(default_factory=list)       # Verwendungszweck, von Banksoftware in Stücke geteilt
     detail_cols: dict[int, str] = field(default_factory=dict)       # Spalte -> Art (Geburt, Telefon, Versicherung)
 
     @property
@@ -141,6 +147,27 @@ class Table:
         cells = self.rows[row]
         value = cells[col] if col < len(cells) else None
         return value if isinstance(value, str) else None
+
+    def purposes(self, row: int) -> list[tuple[str, list[tuple[int, int, int]]]]:
+        """Beide Lesarten: Ein Leerzeichen genau an der Trennstelle geht beim Export verloren."""
+        tight, loose = self.purpose(row), self.purpose(row, loose=True)
+        return [tight, loose] if loose[0] != tight[0] else [tight]
+
+    def purpose(self, row: int, loose: bool = False) -> tuple[str, list[tuple[int, int, int]]]:
+        """Zerteilten Verwendungszweck einer Zeile zusammensetzen: (Text, [(Spalte, Anfang, Ende)]).
+
+        StarMoney trennt nach 27 Zeichen mitten im Wort. Kürzere Stücke enden an einer Wortgrenze.
+        """
+        if len(self.purpose_cols) < 2:
+            return "", []
+        text, places = "", []
+        for c in self.purpose_cols:
+            if part := self.text(row, c):
+                if places and (loose or places[-1][2] - places[-1][1] < 27) and not text.endswith(" "):
+                    text += " "
+                places.append((c, len(text), len(text) + len(part)))
+                text += part
+        return text, places
 
     def birth(self, row: int) -> str:
         """Geburtsdatum der Zeile als ISO-Datum oder ""."""
@@ -168,6 +195,11 @@ class Table:
                 self.detail_cols[c] = "phone"
             elif _INSURANCE.fullmatch(normalize_header(title)):
                 self.detail_cols[c] = "insurance"
+            for pattern, kind in ((_BANK, "bank"), (_ACCOUNT, "account"), (_CREDITOR, "creditor"), (_MANDATE, "mandate")):
+                if c not in self.detail_cols and pattern.fullmatch(normalize_header(title)):
+                    self.detail_cols[c] = kind
+            if re.sub(r"\d", "", normalize_header(title)) in _PURPOSE:
+                self.purpose_cols.append(c)
             if kind := _ADDRESS.get(normalize_header(title)):
                 self.address_cols.setdefault(kind, c)
             if found == "gender" and self.gender_col is None:
@@ -311,6 +343,7 @@ class CsvFormat:
     encoding: str
     delimiter: str
     newline: str
+    quoted: bool = False    # alle Felder in Anführungszeichen
 
 
 def read_csv(path: Path) -> tuple[Table, CsvFormat]:
@@ -334,9 +367,12 @@ def read_csv(path: Path) -> tuple[Table, CsvFormat]:
         return (counts.count(top) if top else 0, top)
     delimiter = max(";\t,|", key=score)
     rows = [list(r) for r in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)]
-    return Table(path.name, rows), CsvFormat(encoding, delimiter, "\r\n" if "\r\n" in text else "\n")
+    return Table(path.name, rows), CsvFormat(
+        encoding, delimiter, "\r\n" if "\r\n" in text else "\n",
+        bool(sample) and all(line.startswith('"') and line.count(f'"{delimiter}"') == line.count(delimiter) > 0 for line in sample[:5]))
 
 
 def write_csv(path: Path, rows: list[list], fmt: CsvFormat) -> None:
     with open(path, "w", encoding=fmt.encoding, newline="") as f:
-        csv.writer(f, delimiter=fmt.delimiter, lineterminator=fmt.newline).writerows(rows)
+        csv.writer(f, delimiter=fmt.delimiter, lineterminator=fmt.newline,
+                   quoting=csv.QUOTE_ALL if fmt.quoted else csv.QUOTE_MINIMAL).writerows(rows)

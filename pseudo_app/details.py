@@ -1,4 +1,4 @@
-"""Geburtsdaten, Telefon- und Versichertennummern finden und auf Wunsch ersetzen oder schwärzen."""
+"""Geburtsdaten, Telefon-, Versicherten- und Kontonummern finden und auf Wunsch ersetzen oder schwärzen."""
 from __future__ import annotations
 
 import re
@@ -6,11 +6,16 @@ from dataclasses import dataclass, field
 
 from .address import BAR, BLACK, CODE, KEEP, joined
 
-BIRTH, PHONE, INSURANCE = "birth", "phone", "insurance"
-KINDS = (BIRTH, PHONE, INSURANCE)
+BIRTH, PHONE, INSURANCE, ACCOUNT = "birth", "phone", "insurance", "account"
+BANK, CREDITOR, MANDATE = "bank", "creditor", "mandate"
+KINDS = (BIRTH, PHONE, INSURANCE, ACCOUNT)      # einzeln einstellbar
+GROUP = {BANK: ACCOUNT, CREDITOR: ACCOUNT, MANDATE: ACCOUNT}    # folgen der Einstellung für Bankverbindungen
 YEAR = "year"           # nur Geburtsdaten: vom Datum bleibt das Jahr, nicht wiederherstellbar
-PREFIX = {BIRTH: "Geburtsdatum", PHONE: "Telefon", INSURANCE: "Versichertennr"}
-TITLES = {BIRTH: "Geburtsdaten", PHONE: "Telefonnummern", INSURANCE: "Versichertennummern"}
+PREFIX = {BIRTH: "Geburtsdatum", PHONE: "Telefon", INSURANCE: "Versichertennr", ACCOUNT: "Konto", BANK: "Bank",
+          CREDITOR: "Glaeubiger", MANDATE: "Mandat"}
+NAMES = {BIRTH: "Geburtsdatum", PHONE: "Telefonnummer", INSURANCE: "Versichertennummer", ACCOUNT: "Konto", BANK: "Bank",
+         CREDITOR: "Gläubiger-ID", MANDATE: "Mandatsreferenz"}
+TITLES = {BIRTH: "Geburtsdaten", PHONE: "Telefonnummern", INSURANCE: "Versichertennummern", ACCOUNT: "Bankverbindungen"}
 
 _MONTHS = ["januar", "februar", "märz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember"]
 _DATE = re.compile(
@@ -23,7 +28,7 @@ _PHONE_LABEL = (r"(?:\b(?:Tel(?:efon|efax)?|Fon|Fax|Mobil(?:funk|telefon)?|Handy
                 r"(?:-?\s?(?:Nr|nummer)\b)?\.?(?:\s?\((?:privat|dienstlich|mobil)\))?|☎|✆)\s*[:.]?\s*-?")
 _LABELED_PHONE = re.compile(rf"{_PHONE_LABEL}(?P<v>(?:\+|\(?\d)[\d()]*(?:[ \u00a0]?[-–/.()]{{0,2}}[ \u00a0]?\d+)*)", re.I)
 _BARE_PHONE = re.compile(
-    r"(?<![\w{.,/+-])(?P<v>(?:\+|00)[1-9]\d{0,2}[ \u00a0]?(?:\(0\)[ \u00a0]?)?\d{2,5}(?:[ \u00a0]?[-–/]?[ \u00a0]?\d{2,}){1,5}|"
+    r"(?<![\w{.,/+-])(?<!\d[ \u00a0])(?P<v>(?:\+|00)[1-9]\d{0,2}[ \u00a0]?(?:\(0\)[ \u00a0]?)?\d{2,5}(?:[ \u00a0]?[-–/]?[ \u00a0]?\d{2,}){1,5}|"
     r"\(?0[1-9]\d{1,4}\)?[ \u00a0]?[-–/]?[ \u00a0]?\d{3,}(?:[ \u00a0-]\d{1,}){0,4})(?![\w}/-]|[.,]\d|\s?Uhr)")
 _NOT_PHONE = re.compile(r"(?:PZN|Fall|Akte|Aktenzeichen|AZ|Az\.|Rechnung|Auftrag|Kunden|Patienten|Bestell|Vorgang|Labor|Proben?|IK|IBAN|BLZ|"
                         r"Konto|LANR|BSNR|Charge|ID)[\w.-]*\s*[:.#]?\s*$", re.I)
@@ -32,6 +37,55 @@ _INSURANCE_LABEL = (r"(?:\b(?:(?:Kranken|Sozial|Renten|Pflege)?-?versicherungs|V
 _LABELED_INSURANCE = re.compile(rf"{_INSURANCE_LABEL}(?P<v>[A-Z]?\d[\dA-Z]*(?:[ \u00a0/-]?[\dA-Z]*\d[\dA-Z]*|[ \u00a0][A-Z](?=[ \u00a0]\d))*)", re.I)
 _KVNR = re.compile(r"(?<![\w-])(?P<v>[A-Z][ \u00a0]?\d{3}[ \u00a0]?\d{3}[ \u00a0]?\d{3})(?![\w-])")
 _RVNR = re.compile(r"(?<![\w-])(?P<v>\d{2}[ \u00a0]?(?:0[1-9]|[12]\d|3[01])(?:0[1-9]|1[0-2])\d{2}[ \u00a0]?[A-Z][ \u00a0]?\d{3})(?![\w-])")
+
+
+# Länge der IBAN je Land; ohne sie ließe sich das Ende im Fließtext nicht bestimmen
+_IBAN_LENGTH = dict(AD=24, AE=23, AL=28, AT=20, AZ=28, BA=20, BE=16, BG=22, BH=22, BY=28, CH=21, CR=22, CY=28, CZ=24, DE=22, DK=18,
+                    EE=20, EG=29, ES=24, FI=18, FO=18, FR=27, GB=22, GE=22, GI=23, GL=18, GR=27, HR=21, HU=28, IE=22, IL=23, IS=26,
+                    IT=27, JO=30, KW=30, KZ=20, LB=28, LI=21, LT=20, LU=20, LV=21, MC=27, MD=24, ME=22, MK=19, MT=31, NL=18, NO=15,
+                    PL=28, PT=25, QA=29, RO=24, RS=22, SA=24, SE=24, SI=19, SK=24, SM=27, TN=24, TR=26, UA=29, VA=22, XK=20)
+_IBAN_START = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[ \u00a0]?\d[ \u00a0]?\d")
+_BIC = r"[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?"
+_LABELED_BIC = re.compile(rf"\b(?:BIC|SWIFT)(?:[ -]?Code)?(?:\s*/\s*SWIFT(?:-Code)?)?\s*[:+]?\s*(?P<v>{_BIC})(?![A-Za-z0-9])")
+_AFTER_IBAN = re.compile(rf"[\s,;/|]{{1,3}}(?P<v>{_BIC})(?![A-Za-z0-9])")
+_LABELED_ACCOUNT = re.compile(r"\b(?:Konto|Kto)(?:[ .-]*(?:nummer|Nr))?\.?\s*[:.]?\s*(?P<v>\d(?:[ \u00a0]?\d){5,9})(?!\d|[ .,]\d)", re.I)
+_LABELED_BLZ = re.compile(r"\b(?:BLZ|Bankleitzahl)\s*[:.]?\s*(?P<v>\d{3}[ \u00a0]?\d{3}[ \u00a0]?\d{2})(?!\d)", re.I)
+_CARD = re.compile(r"(?<![\w-])(?P<v>[3-6]\d{3}([ \u00a0-]?)\d{4}\2\d{4}\2\d{4})(?![\w-])")
+_CREDITOR = re.compile(r"(?<![A-Za-z0-9])(?P<v>[A-Z]{2}\d{2}[ ]?[A-Z0-9]{3}[ ]?0\d(?:[ ]?\d){9})(?!\d)")
+_MANDATE = re.compile(r"(?:(?<![A-Za-z])MREF\s*[+:]\s*|\bMandats?(?:referenz|ref\.?|-?Nr\.?|nummer)\s*[:+]?\s*)(?P<v>[A-Z0-9][A-Z0-9/.-]{3,34}?)"
+                      r"(?=(?:EREF|KREF|CRED|DEBT|SVWZ|ABWA|ABWE|IBAN|BIC)\s?\+|[^A-Z0-9/.-]|$)", re.I)
+
+
+def _mod97(code: str) -> bool:
+    return int("".join(str(int(c, 36)) for c in code[4:] + code[:4])) % 97 == 1
+
+
+def find_iban(text: str, start: int) -> tuple[int, str] | None:
+    """Ab `start` eine vollständige IBAN lesen, Leerzeichen dürfen überall stehen. Liefert (Ende, IBAN)."""
+    code, pos = "", start
+    length = _IBAN_LENGTH.get(text[start:start + 2])
+    while length and pos < len(text) and len(code) < length:
+        c = text[pos]
+        if c.isascii() and (c.isdigit() or c.isupper()):
+            code += c
+        elif c not in " \u00a0":
+            return None
+        pos += 1
+    if not length or len(code) < length or text[pos:pos + 1].isalnum():
+        return None
+    labeled = re.search(r"IBAN\W{0,4}$", text[max(0, start - 10):start])      # mit Tipp- oder Lesefehler
+    return (pos, code) if _mod97(code) or labeled else None
+
+
+def account_key(blz: str, number: str) -> str:
+    """Kontonummer und Bankleitzahl ergeben denselben Schlüssel wie die passende deutsche IBAN."""
+    blz, number = re.sub(r"\D", "", blz), re.sub(r"\D", "", number)
+    return f"DE{blz}{number.zfill(10)}" if len(blz) == 8 and len(number) <= 10 else number.lstrip("0")
+
+
+def _luhn(number: str) -> bool:
+    digits = [int(c) for c in number if c.isdigit()]
+    return sum(d if i % 2 else sum(divmod(d * 2, 10)) for i, d in enumerate(digits)) % 10 == 0
 
 
 def parse_date(match: re.Match) -> str:
@@ -59,6 +113,16 @@ def normal(kind: str, value: str) -> str:
     if kind == BIRTH:
         m = _DATE.search(value)
         return parse_date(m) if m else ""
+    if kind == ACCOUNT:
+        code = re.sub(r"[\W_]", "", value).upper()
+        if re.match(r"[A-Z]{2}\d{2}", code):
+            return "DE" + code[4:] if code.startswith("DE") else code      # ohne Prüfziffer, passend zu account_key
+        return account_key("", code)
+    if kind == BANK:
+        code = re.sub(r"[\W_]", "", value).upper()
+        return code + "XXX" if len(code) == 8 and not code.isdigit() else code
+    if kind in (CREDITOR, MANDATE):
+        return re.sub(r"\s", "", value).upper()
     if kind == INSURANCE:
         return re.sub(r"[\W_]", "", value).upper()
     text = re.sub(r"\(0\)", "", value)
@@ -81,6 +145,19 @@ def find(text: str, births: set[str] = frozenset(), kind_hint: str | None = None
         if key and not any(s < end and start < e for s, e, _, _ in out):
             out.append((start, end, kind, key))
 
+    for m in _IBAN_START.finditer(text):
+        if hit := find_iban(text, m.start()):
+            add(m.start(), hit[0], ACCOUNT, normal(ACCOUNT, hit[1]))
+            if bic := _AFTER_IBAN.match(text, hit[0]):
+                add(*bic.span("v"), BANK, normal(BANK, bic["v"]))
+    for m in _CREDITOR.finditer(text):
+        code = re.sub(r"\s", "", m["v"])
+        if _mod97(code[:4] + code[7:]):
+            add(*m.span("v"), CREDITOR, normal(CREDITOR, code))
+    for pattern, kind in ((_LABELED_BIC, BANK), (_LABELED_BLZ, BANK), (_LABELED_ACCOUNT, ACCOUNT), (_CARD, ACCOUNT), (_MANDATE, MANDATE)):
+        for m in pattern.finditer(text):
+            if (pattern is not _CARD or _luhn(m["v"])) and (kind != MANDATE or any(c.isdigit() for c in m["v"])):
+                add(*m.span("v"), kind, normal(kind, m["v"]))
     for m in _DATE.finditer(text):
         key = parse_date(m)
         if key and (key in births or kind_hint == BIRTH or _BORN.search(text[max(0, m.start() - 30):m.start()])):
@@ -136,7 +213,7 @@ class DetailBook:
         self.births = {d.key for d in self.entries.values() if d.kind == BIRTH}
 
     def mode(self, kind: str) -> str:
-        return self.project.detail_modes.get(kind, KEEP)
+        return self.project.detail_modes.get(GROUP.get(kind, kind), KEEP)
 
     @property
     def on(self) -> bool:

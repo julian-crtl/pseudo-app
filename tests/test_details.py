@@ -37,7 +37,7 @@ def test_find(text, kind, key):
 
 @pytest.mark.parametrize("text", [
     "Aufnahme am 03.02.2024", "Ramipril 5 mg 1-0-1", "RR 120/80 mmHg", "PZN 01234567", "Fallnummer 0123/456789",
-    "{00000000-0001-0000-0000-000000000000}", "A123456789", "50667 Köln", "IBAN DE02 1203 0000 0000 2020 51",
+    "{00000000-0001-0000-0000-000000000000}", "A123456789", "50667 Köln", "DE89 3704 0044 0532 0130 01",
     "0800-1600 Uhr", "OPS 5-511.11", "vom 03.02. bis 11.02."])
 def test_nothing_found(text):
     assert find(text) == []

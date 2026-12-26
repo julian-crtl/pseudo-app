@@ -343,6 +343,8 @@ class Scan:
                 for r in range(table.data_start, len(table.rows)):
                     row_address(table, r, self.book, learn=True)
                     row_details(table, r, self.details, learn=True)
+                    for whole, _ in table.purposes(r):
+                        learn(whole)
             if file.blocks is not None:
                 for text, _ in address.joined(file.blocks):
                     self.book.learn_text(text)
@@ -355,8 +357,11 @@ class Scan:
                     if text not in done:
                         learn(text)
             elif file.csv_format:
-                for _, text in _csv_texts(file.tables[0].rows):
-                    learn(text)
+                pieces = file.tables[0].purpose_cols if len(file.tables[0].purpose_cols) > 1 else []
+                for row in file.tables[0].rows:
+                    for c, text in enumerate(row):
+                        if c not in pieces:             # Bruchstücke sind oben schon zusammengesetzt
+                            learn(text)
             else:
                 for _, text in xlsx_rewrite.all_texts(file.data):
                     learn(text)
@@ -428,7 +433,7 @@ def _apply_tables(file: SourceFile, edits: dict[int, dict[tuple[int, int], str]]
     """edits: Tabellennummer -> {(Zeile, Spalte): Text}"""
     if file.csv_format:
         cells = edits.get(0, {})
-        rows = [[cells.get((r, c)) or text_fn(v) for c, v in enumerate(row)]
+        rows = [[cells[(r, c)] if (r, c) in cells else text_fn(v) for c, v in enumerate(row)]
                 for r, row in enumerate(file.tables[0].rows)]
         return b"", rows, []
     named = {file.tables[i].name: {f"{get_column_letter(c + 1)}{r + 1}": t
@@ -481,11 +486,17 @@ def row_details(table: Table, r: int, book: details.DetailBook, learn: bool = Fa
                 shown, key, kind = value.strftime("%d.%m.%Y"), iso, details.BIRTH
             else:
                 continue
-        elif kind in (details.PHONE, details.INSURANCE):
+        elif kind and kind != details.BIRTH:
             shown = str(int(value)) if isinstance(value, float) and value.is_integer() else str(value).strip()
-            if sum(x.isdigit() for x in shown) < 4:
+            least = {details.ACCOUNT: 6, details.BANK: 0, details.MANDATE: 1}.get(kind, 4)      # "Konto 4400" ist ein Buchungskonto
+            if not shown or sum(x.isdigit() for x in shown) < least:
                 continue
             key = details.normal(kind, shown)
+            if kind == details.ACCOUNT and shown.replace(" ", "").isdigit():
+                # Bankleitzahl daneben: dasselbe Konto wie in der IBAN
+                near = next((str(table.rows[r][b]) for b in (c - 1, c + 1) if 0 <= b < len(table.rows[r])
+                             and table.detail_cols.get(b) == details.BANK and table.rows[r][b]), "")
+                key = details.account_key(near, shown)
         elif kind == details.BIRTH and isinstance(value, str):
             shown, key = value.strip(), details.normal(kind, value)
         else:
@@ -495,6 +506,19 @@ def row_details(table: Table, r: int, book: details.DetailBook, learn: bool = Fa
         elif new := book.replacement(kind, key):
             out[(r, c)] = new
     return out
+
+
+def row_purpose(table: Table, r: int, find_spans) -> dict[tuple[int, int], str]:
+    """Ersetzungen im zusammengesetzten Verwendungszweck auf die einzelnen Spalten zurückverteilen."""
+    found: dict[int, list[Span]] = {}
+    for text, places in table.purposes(r):
+        for b, e, new in find_spans(text) if text else ():
+            parts = [(c, (max(b, start) - start, min(e, end) - start, new if start <= b < end else ""))
+                     for c, start, end in places if b < end and start < e]
+            if not any(s[0] < y and x < s[1] for c, s in parts for x, y, _ in found.get(c, [])):
+                for c, span in parts:
+                    found.setdefault(c, []).append(span)
+    return {(r, c): apply_spans(table.text(r, c) or "", spans) for c, spans in found.items()}
 
 
 def _merge(first: list[Span], second: list[Span]) -> list[Span]:
@@ -514,8 +538,11 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
 
     book, more = scan.book, scan.details
 
+    def all_spans(text: str) -> list[Span]:
+        return _merge(_merge(more.spans(text), book.spans(text)), index.spans(text, render))
+
     def text_fn(text: str) -> str:
-        spans = _merge(_merge(more.spans(text), book.spans(text)), index.spans(text, render))
+        spans = all_spans(text)
         return apply_spans(text, spans) if spans else text
 
     cells: dict[int, list[CellHit]] = {}
@@ -550,8 +577,13 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
                             result.replaced += 1
             result.person_ids = {s.ref.pid for h in cells.get(id(file), []) for s in h.segments
                                  if s.ref and s.ref.pid is not None}
+            for n, table in enumerate(file.tables):
+                for r in range(table.data_start, len(table.rows)) if len(table.purpose_cols) > 1 else ():
+                    changed = row_purpose(table, r, all_spans)
+                    edits.setdefault(n, {}).update(changed)
+                    result.replaced += bool(changed)
             data, rows, notes = _apply_tables(file, edits, text_fn, value_map, project.strip_metadata)
-            texts = _csv_texts(rows) if rows is not None else xlsx_rewrite.all_texts(data)
+            texts = _csv_texts(rows, file.tables[0]) if rows is not None else xlsx_rewrite.all_texts(data)
             persons = set(project.persons)
         result.leaks, result.hints = check(texts, relative, project, persons, scan)
         result.hints += notes
@@ -624,7 +656,12 @@ def _document_spans(file: SourceFile, found: list[Hit], project: Project, index,
     return spans
 
 
-def _csv_texts(rows: list[list]):
+def _csv_texts(rows: list[list], table: Table | None = None):
+    if table and len(table.purpose_cols) > 1:           # auch über die Spaltengrenzen hinweg prüfen
+        whole = Table("", rows, purpose_cols=table.purpose_cols)
+        for r in range(len(rows)):
+            for text, _ in whole.purposes(r):
+                yield f"Zeile {r + 1}, Verwendungszweck", text
     for r, row in enumerate(rows):
         for c, value in enumerate(row):
             yield f"Zeile {r + 1}, Spalte {c + 1}", value

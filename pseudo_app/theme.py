@@ -141,6 +141,7 @@ QLineEdit, QComboBox {{ min-height: 24px; padding: 8px 11px; border: 1px solid {
 QLineEdit:focus, QComboBox:focus {{ border-color: {ACCENT}; }}
 QComboBox::drop-down {{ border: 0; width: 30px; }}
 QComboBox::down-arrow {{ image: url("{_DOWN}"); width: 16px; height: 16px; }}
+QLineEdit#compact, QComboBox#compact {{ min-height: 20px; padding: 7px 11px; }}
 QComboBox#cell {{ min-height: 20px; padding: 4px 10px; background: {BG}; }}
 QComboBox QAbstractItemView, QMenu {{ background: {RAISED}; border: 1px solid {EDGE}; outline: 0; padding: 4px;
     selection-background-color: {SELECT}; }}

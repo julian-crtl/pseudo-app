@@ -48,6 +48,10 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
 - Schreiben Tabellenblätter Namen verschieden („Müller, Max“, „Max Müller“, „Müller Max“), erkennt die App die
   Reihenfolge je Spalte. Auf der Seite „Spalten prüfen“ lässt sie sich ändern („Ganzer Name“ oder „Nachname Vorname“).
 - Verbleibende Rückfragen stehen gesammelt auf einer Seite; gleichartige lassen sich auf einmal beantworten.
+- Bankverbindungen: IBAN, Kontonummer, Kreditkarte, BIC/BLZ, Gläubiger-ID und Mandatsreferenz lassen sich ersetzen oder
+  schwärzen. Kontonummer mit BLZ und die passende IBAN bekommen dasselbe Pseudonym. In CSV-Exporten von Banksoftware wie
+  StarMoney wird der in Stücke geteilte Verwendungszweck dafür zusammengesetzt. **Noch nicht vollständig:** Unbekannte Namen
+  im Verwendungszweck werden nicht gefunden.
 - Medizinische Fachbegriffe („Clexane“, „Morbus Crohn“, „Weber nicht lateralisiert“) werden nicht als Name
   vorgeschlagen, sondern auf der Seite „Vorschläge prüfen“ gesammelt angezeigt. Die Wortliste stammt aus Wikidata (CC0)
   und lässt sich mit `werkzeug_medizin.py` neu bauen.

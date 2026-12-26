@@ -325,7 +325,7 @@ def test_address_option(window, tmp_path, monkeypatch):
         d.address_box.setCurrentIndex(d.address_box.findData(address.CODE))
         d.detail_boxes["birth"].setCurrentIndex(d.detail_boxes["birth"].findData("year"))
         shot(d, "16_jahr")
-        assert d.detail_boxes["phone"].findData("year") == -1       # gibt es nur beim Geburtsdatum
+        assert len(d.detail_boxes) == 4 and d.detail_boxes["phone"].findData("year") == -1       # gibt es nur beim Geburtsdatum
         d.detail_boxes["birth"].setCurrentIndex(d.detail_boxes["birth"].findData(address.BLACK))
         assert d.sizeHint().height() < 540          # passt auf kleine Laptops
         d.meta_box.setChecked(True)
