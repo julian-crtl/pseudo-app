@@ -16,8 +16,9 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from . import address, details, fakenames
+from . import address, companies, details, fakenames
 from .address import Address
+from .companies import Company, Rule
 from .details import Detail
 from .history import FileRecord
 from .lexicon import first_name_gender
@@ -73,6 +74,10 @@ class Project:
     ignored_addresses: list[str] = field(default_factory=list)      # bleiben auf Wunsch stehen
     strip_metadata: bool = False    # alle Dokumenteigenschaften entfernen, nicht nur Autor und Firma
     profile: str = ""               # Kennung des zuletzt angewendeten Bearbeitungsprofils
+    company_mode: str = "auto"      # Firmen in Namensspalten, siehe companies.py
+    companies: list[Company] = field(default_factory=list)
+    ignored_companies: list[str] = field(default_factory=list)
+    rules: list[Rule] = field(default_factory=list)     # eigene Regeln: Gruppen und zu entfernende Texte
     detail_modes: dict[str, str] = field(default_factory=dict)      # Geburtsdaten, Telefon, Versicherung
     details: list[Detail] = field(default_factory=list)
     ignored_details: list[str] = field(default_factory=list)
@@ -173,7 +178,7 @@ class Project:
                                               "Nachname": person.last}[m.group(1)]))
         full, single = self._fake_lookup()
         spans += full.spans(text, lambda pids: self.persons[pids[0]].display)
-        spans += details.restore_spans(self.details, text)
+        spans += details.restore_spans(self.details, text) + companies.restore_spans(self.companies, text)
         spans += [s for s in address.restore_spans(self.addresses, text)
                   if not any(b < s[1] and s[0] < e for b, e, _ in spans)]
         taken = [(s, e) for s, e, _ in spans]
@@ -194,7 +199,8 @@ class Project:
 
     @staticmethod
     def is_code(text: str) -> bool:
-        return bool(_CODE.fullmatch(text.strip()))
+        """Schon ein Pseudonym ("Person_001", "Stromanbieter_002")."""
+        return bool(re.fullmatch(r"[^\W\d_][\w-]*_\d{3,}", text.strip()))
 
     def clone(self) -> "Project":
         return copy.deepcopy(self)
@@ -253,6 +259,8 @@ class ProjectStore:
         data["persons"] = {int(k): Person(**v) for k, v in data["persons"].items()}
         data["addresses"] = {int(k): Address(**v) for k, v in data.get("addresses", {}).items()}
         data["details"] = [Detail(**d) for d in data.get("details", [])]
+        data["companies"] = [Company(**c) for c in data.get("companies", [])]
+        data["rules"] = [Rule(**r) for r in data.get("rules", [])]
         data["files"] = {k: FileRecord(**v) for k, v in data.get("files", {}).items()}
         return cls(path, Project(**data), key, head)
 

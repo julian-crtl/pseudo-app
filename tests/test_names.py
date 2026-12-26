@@ -179,7 +179,7 @@ def test_old_project_file_still_opens():
         d = original(p)
         d.pop("decisions")
         d.pop("files")
-        for key in ("addresses", "address_mode", "next_address", "ignored_addresses", "detail_modes", "details", "ignored_details"):
+        for key in ("addresses", "address_mode", "next_address", "ignored_addresses", "detail_modes", "details", "companies", "rules", "company_mode", "ignored_companies", "ignored_details"):
             d.pop(key)
         for x in d["persons"].values():
             x.pop("births")

@@ -12,18 +12,19 @@ from PySide6.QtWidgets import (
     QListWidget, QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QStackedWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import __version__, address, details, engine, history, pdf, profiles, theme
+from . import __version__, address, companies, details, engine, history, pdf, profiles, theme
 from .profiles import Settings
 from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, list_projects
 from .resolver import Resolver, german_date
-from .tables import NONE, SWAPPED
+from .tables import NONE, REMOVE, SWAPPED, TEXT
 from .widgets import (
     DropArea, FileImage, FolderButton, NameRow, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, RestoreDialog,
     add_row, ask, button, check_item, label, make_table, row, tool)
 
 APP_NAME = "Pseudonymisierer"
 PAGES = ["start", "files", "columns", "suggestions", "questions", "review", "preview", "result"]
-KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (SWAPPED, "Nachname Vorname"), (FIRST, "Vorname"), (LAST, "Nachname")]
+KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (SWAPPED, "Nachname Vorname"), (FIRST, "Vorname"), (LAST, "Nachname"),
+         (TEXT, "Text mit Namen"), (REMOVE, "Inhalt entfernen")]
 FILE_FILTER = "Excel, CSV, Word und PDF (*.xlsx *.xls *.csv *.docx *.doc *.pdf)"
 
 
@@ -457,9 +458,10 @@ class MainWindow(QMainWindow):
 
     def edit_options(self) -> None:
         project = self.store.project
-        dialog = OptionsDialog(self, Settings.of(project), profile_id=project.profile)
+        dialog = OptionsDialog(self, Settings.of(project), profile_id=project.profile, rules=project.rules)
         if dialog.exec():
             dialog.settings().apply(project)
+            project.rules = dialog.rules or []
             project.profile = dialog.profile_id
             self._save_list()
         self._show_options()
@@ -808,6 +810,14 @@ class MainWindow(QMainWindow):
                                       "orange markierte bitte ansehen.")
         self.column_warning = label("", "warn")
         page.body.addWidget(self.column_warning)
+        self.bank_warning = QWidget()
+        self.bank_warning.setObjectName("clear")
+        bank = row(label("Bankdatei erkannt: IBAN und Kontonummern bleiben mit den jetzigen Optionen stehen.", "warn"),
+                   button("Pseudonymisieren", self._protect_accounts))
+        bank.setContentsMargins(0, 0, 0, 0)
+        bank.setStretch(0, 1)
+        self.bank_warning.setLayout(bank)
+        page.body.addWidget(self.bank_warning)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Datei, Blatt, Spalte", "Beispiele", "Enthält"])
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -825,6 +835,7 @@ class MainWindow(QMainWindow):
 
     def show_columns(self) -> None:
         self.tree.clear()
+        self.kind_boxes: dict[int, QComboBox] = {}
         for file in (f for f in self.files if f.tables):
             top = QTreeWidgetItem([str(file.relative)])
             font = top.font(0)
@@ -849,6 +860,7 @@ class MainWindow(QMainWindow):
                     combo.currentIndexChanged.connect(
                         lambda _, col=col, combo=combo: self._set_kind(col, combo.currentData()))
                     self.tree.setItemWidget(item, 2, combo)
+                    self.kind_boxes[id(col)] = combo
                     if not col.sure:
                         for c in range(2):
                             item.setForeground(c, QColor(theme.WARN))
@@ -862,9 +874,27 @@ class MainWindow(QMainWindow):
 
     def _set_kind(self, col, kind: str) -> None:
         col.kind = kind
+        # Der Verwendungszweck ist nur in Stücke geteilt: alle Teile gehören zusammen
+        for table in (t for f in self.files for t in f.tables if col in t.columns):
+            if col.index in table.purpose_cols:
+                for other in table.columns:
+                    if other.index in table.purpose_cols and other is not col:
+                        other.kind = kind
+                        if box := self.kind_boxes.get(id(other)):
+                            box.blockSignals(True)
+                            box.setCurrentIndex(box.findData(kind))
+                            box.blockSignals(False)
+        self._update_column_warning()
+
+    def _protect_accounts(self) -> None:
+        self.store.project.detail_modes[details.ACCOUNT] = details.CODE
+        self._save_list()
+        self._show_options()
         self._update_column_warning()
 
     def _update_column_warning(self) -> None:
+        self.bank_warning.setVisible(any(t.bank for f in self.files for t in f.tables) and
+                                     self.store.project.detail_modes.get(details.ACCOUNT, details.KEEP) == details.KEEP)
         missing = [f"{f.relative.name}, {t.name}" if not f.csv_format else f.relative.name
                    for f in self.files for t in f.tables
                    if t.columns and all(c.kind == NONE for c in t.columns)]
@@ -1117,7 +1147,7 @@ class MainWindow(QMainWindow):
     def _build_review(self) -> Page:
         page = Page("Namen prüfen", "")
         self.review_info = page.info
-        self.review = make_table(["", "Gefunden", "Person", "Pseudonym"], {0: 44, 3: 230})
+        self.review = make_table(["", "Gefunden", "Person oder Gruppe", "Pseudonym"], {0: 44, 3: 230})
         page.body.addWidget(self.review, 1)
         self.review_next = button("", self.review_done, True)
         page.footer(button("Zurück", self._back_from_review), None, self.review_next)
@@ -1137,7 +1167,11 @@ class MainWindow(QMainWindow):
             if ref is not None and ref.pid is not None:
                 spellings.setdefault(ref.pid, {})[ref.raw] = None
         book, more = self.scan.book, self.scan.details
-        self.review.setRowCount(len(spellings) + len(book.counts) + len(more.counts))
+        firms = self.scan.firms
+        extra = len(spellings) + len(book.counts) + len(more.counts)
+        self.review.setRowCount(0)
+        self.review.setRowCount(extra + len(firms.counts) + len(firms.removed))
+        self._show_companies(extra)
         for r, (pid, raws) in enumerate(sorted(spellings.items())):
             # Schon bekannte Personen sind in früheren Dateien ersetzt worden: nicht mehr abwählbar
             self.review.setItem(r, 0, check_item(True, pid, enabled=pid not in self.store.project.persons))
@@ -1187,13 +1221,61 @@ class MainWindow(QMainWindow):
         found = "1 Person" if len(spellings) == 1 else f"{len(spellings)} Personen"
         if book.counts:
             found += ", 1 Adresse" if len(book.counts) == 1 else f", {len(book.counts)} Adressen"
+        if firms.counts:
+            found += ", 1 Firma" if len(firms.counts) == 1 else f", {len(firms.counts)} Firmen"
         if more.counts:
             found += ", 1 weitere Angabe" if len(more.counts) == 1 else f", {len(more.counts)} weitere Angaben"
         found += " gefunden. "
         self.review_info.setText(found + (
             "Entferne das Häkchen, wenn etwas stehen bleiben soll, zum Beispiel die Adresse der eigenen Praxis."
-            if book.counts or more.counts else "Entferne das Häkchen, falls etwas kein Name ist, zum Beispiel „Zwischensumme“."))
+            if book.counts or more.counts or firms.counts else "Entferne das Häkchen, falls etwas kein Name ist, zum Beispiel „Zwischensumme“."))
         self._go("review")
+
+    def _show_companies(self, start: int) -> None:
+        """Firmen mit änderbarer Gruppe, danach durch Regeln entfernte Texte."""
+        firms = self.scan.firms
+        groups = sorted({c.group for c in self.resolver.project.companies} | set(companies.GROUP_NAMES), key=str.casefold)
+        for r, key in enumerate(sorted(firms.counts, key=lambda k: (firms.entries[k].group.casefold(), firms.entries[k].number)), start):
+            entry = firms.entries[key]
+            self.review.setItem(r, 0, check_item(key not in firms.skipped, f"firma:{key}"))
+            for c, text in ((1, entry.name), (3, entry.code)):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                if c == 3:
+                    item.setForeground(QColor(theme.ACCENT))
+                    item.setFont(theme.mono())
+                self.review.setItem(r, c, item)
+            box = QComboBox()
+            box.setObjectName("cell")
+            box.setEditable(True)
+            box.addItems(groups)
+            box.setCurrentText(entry.group)
+            box.setToolTip("Gruppe wählen oder eine neue eintippen. Die App merkt sich das als Regel.")
+            box.setAccessibleName(f"Gruppe von {entry.name}")
+            box.wheelEvent = lambda event: event.ignore()
+            box.activated.connect(lambda _, k=key, b=box: self._move_company(k, b))
+            box.lineEdit().editingFinished.connect(lambda k=key, b=box: self._move_company(k, b))
+            holder = QWidget()
+            holder.setObjectName("clear")
+            layout = QHBoxLayout(holder)
+            layout.setContentsMargins(0, 0, 14, 0)
+            layout.addWidget(box)
+            self.review.setCellWidget(r, 2, holder)
+        for r, (text, count) in enumerate(sorted(firms.removed.items()), start + len(firms.counts)):
+            self.review.setItem(r, 0, check_item(True, None, enabled=False))
+            for c, shown in ((1, text), (2, f"eigene Regel, {count}-mal"), (3, "entfernt")):
+                item = QTableWidgetItem(shown)
+                item.setForeground(QColor(theme.MUTED if c > 1 else theme.TEXT))
+                self.review.setItem(r, c, item)
+
+    def _move_company(self, key: str, box: QComboBox) -> None:
+        firms = self.scan.firms
+        if box.currentText().strip() and companies.clean_group(box.currentText()) != firms.entries[key].group:
+            entry = firms.move(key, box.currentText())
+            for r in range(self.review.rowCount()):
+                if self.review.item(r, 0).data(Qt.ItemDataRole.UserRole) == f"firma:{key}":
+                    self.review.item(r, 3).setText(entry.code)
+        box.setCurrentText(firms.entries[key].group)
 
     def _unchecked(self) -> set[int]:
         """Abgewählte Personen; abgewählte Adressen und Angaben gehen gleich an ihre Bücher."""
@@ -1202,6 +1284,7 @@ class MainWindow(QMainWindow):
         texts = [x.split(":", 1) for x in off if isinstance(x, str)]
         self.scan.book.finish({int(value) for kind, value in texts if kind == "adresse"})
         self.scan.details.finish({value for kind, value in texts if kind == "angabe"})
+        self.scan.firms.finish({value for kind, value in texts if kind == "firma"})
         return {x for x in off if isinstance(x, int)}
 
     def review_done(self) -> None:
@@ -1309,6 +1392,7 @@ class MainWindow(QMainWindow):
         more = self.scan.details
         self.names_by_label |= {more.render(n): "Geburtsjahr" if more.mode(d.kind) == details.YEAR else d.value
                                 for n, d in more.entries.items()}
+        self.names_by_label |= {c.code: c.name for c in project.companies}
         self.names_by_label[address.BAR] = "Weitere Angaben"
         self.save_button.setText(self._save_text())
         self._go("preview")

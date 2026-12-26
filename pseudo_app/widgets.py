@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
     QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
-from . import address, details, engine, history, pdf, profiles, theme
+from . import address, companies, details, engine, history, pdf, profiles, theme
 from .profiles import Settings
 from .project import STYLE_CODE, STYLE_FAKE, list_projects
 
@@ -163,6 +163,14 @@ def address_combo(current: str = address.KEEP) -> QComboBox:
     return mode_combo("Straße_001, Ort_001", current)
 
 
+def company_combo() -> QComboBox:
+    box = QComboBox()
+    for text, mode in (("Automatisch (in Bankdateien nach Gruppen)", companies.AUTO), ("Nach Gruppen (Stromanbieter_001)", companies.GROUPS),
+                       ("Wie Personen (Person_001)", companies.AS_PERSON), ("Stehen lassen", companies.KEEP), ("Schwärzen", companies.BLACK)):
+        box.addItem(text, mode)
+    return box
+
+
 class NameRow(QWidget):
     """Zeile „Name … Pseudonym“, optional mit zweiter Zeile und Knopf."""
 
@@ -226,18 +234,19 @@ class PasswordDialog(Dialog):
 class OptionsDialog(Dialog):
     """Einstellungen eines Projekts oder, mit `name`, eines Bearbeitungsprofils."""
 
-    def __init__(self, parent, settings: Settings, name: str | None = None, profile_id: str = ""):
-        super().__init__(parent, "Optionen für dieses Projekt" if name is None else "Bearbeitungsprofil", 600)
+    def __init__(self, parent, settings: Settings, name: str | None = None, profile_id: str = "", rules: list | None = None):
+        super().__init__(parent, "Optionen für dieses Projekt" if name is None else "Bearbeitungsprofil", 660)
         self.profile_id = profile_id            # Projekt: angewendetes Profil; Profil: das bearbeitete
         self.name_edit = QLineEdit(name or "", placeholderText="z. B. Arztbrief", maxLength=60)
         self.style_box, self.address_box = style_combo(settings.style), address_combo(settings.address_mode)
+        self.company_box, self.rules = company_combo(), rules
         self.detail_boxes = {kind: mode_combo(f"{details.PREFIX[kind]}_001") for kind in details.KINDS}
         self.detail_boxes[details.BIRTH].insertItem(2, "Nur das Jahr behalten (1951)", details.YEAR)
         form = QFormLayout()
         form.setSpacing(6)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         rows = [("Name des Profils", self.name_edit)] if name is not None else []
-        rows += [("Namen ersetzen durch", self.style_box), ("Adressen", self.address_box)]
+        rows += [("Namen ersetzen durch", self.style_box), ("Firmen", self.company_box), ("Adressen", self.address_box)]
         for text, field in rows + [(details.TITLES[k], box) for k, box in self.detail_boxes.items()]:
             field.setObjectName("compact")          # sechs Zeilen müssen auf kleine Laptops passen
             caption = label(text, "strong", wrap=False)
@@ -255,17 +264,28 @@ class OptionsDialog(Dialog):
         self.name_edit.textChanged.connect(lambda _: self.error.hide())
         cancel, buttons = button("Abbrechen", self.reject), [None]
         if name is None:
-            self.box.addWidget(label("Pseudonymisiert: Gleiche Angaben bekommen dasselbe Pseudonym und lassen sich "
-                                     "wiederherstellen (außer in PDFs). Geschwärzt oder nur das Jahr: nicht wiederherstellbar.", "info"))
+            self.box.addWidget(label("Geschwärztes und „nur das Jahr“ lässt sich nicht wiederherstellen.", "small"))
             self.profile_button = button("Als Profil speichern …", self.save_as_profile, quiet=True)
-            buttons = [self.profile_button, None]
+            self.rules_button = button("", self.edit_rules, quiet=True)
+            self._count_rules()
+            buttons = [self.rules_button, self.profile_button, None]
             ok = button("Übernehmen", self.accept, True)
         else:
             ok = button("Speichern", self._save_profile, True)
         self.box.addLayout(row(*buttons, cancel, ok))
         self.show_settings(settings)
 
+    def _count_rules(self) -> None:
+        self.rules_button.setText(f"Eigene Regeln ({len(self.rules)}) …" if self.rules else "Eigene Regeln …")
+
+    def edit_rules(self) -> None:
+        dialog = RulesDialog(self, self.rules or [])
+        if dialog.exec():
+            self.rules = dialog.rules()
+            self._count_rules()
+
     def show_settings(self, settings: Settings) -> None:
+        self.company_box.setCurrentIndex(self.company_box.findData(settings.companies))
         self.style_box.setCurrentIndex(self.style_box.findData(settings.style))
         self.address_box.setCurrentIndex(self.address_box.findData(settings.address_mode))
         for kind, box in self.detail_boxes.items():
@@ -274,7 +294,8 @@ class OptionsDialog(Dialog):
 
     def settings(self) -> Settings:
         return Settings(self.style_box.currentData(), self.address_box.currentData(),
-                        *(self.detail_boxes[k].currentData() for k in details.KINDS), self.meta_box.isChecked())
+                        *(self.detail_boxes[k].currentData() for k in details.KINDS), self.meta_box.isChecked(),
+                        self.company_box.currentData())
 
     def _save_profile(self) -> None:
         try:
@@ -296,6 +317,81 @@ class OptionsDialog(Dialog):
         saved = profiles.save(dialog.edit.text(), self.settings(), old.id if old else "")
         self.profile_id = saved.id
         self.profile_button.setText(f"Gespeichert als „{saved.name}“")
+
+
+class RulesDialog(Dialog):
+    """Eigene Regeln: Firmen einer Gruppe zuordnen oder Texte immer entfernen."""
+
+    def __init__(self, parent, rules: list[companies.Rule]):
+        super().__init__(parent, "Eigene Regeln für dieses Projekt", 760)
+        self.box.addWidget(label("Groß- und Kleinschreibung spielt keine Rolle. „Text entfernen“ nimmt eine direkt folgende Nummer mit, "
+                                 "zum Beispiel „Aktenzeichen AZ-77/2026“. Regeln liegen verschlüsselt im Projekt.", "info"))
+        self.table = make_table(["Was tun?", "Wenn der Text vorkommt", "Gruppe", ""], {0: 200, 3: 56}, row_height=50)
+        self.table.setMinimumHeight(230)
+        self.box.addWidget(self.table, 1)
+        self.box.addLayout(row(button("Neue Regel", lambda: self.add(companies.Rule("group", "")), icon="plus"),
+                               button("Importieren …", self.load_file), button("Exportieren …", self.export), None))
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Übernehmen", self.accept, True)))
+        for rule in rules:
+            self.add(rule)
+
+    def add(self, rule: companies.Rule) -> None:
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        kind = QComboBox()
+        kind.addItem("Gruppe zuordnen", "group")
+        kind.addItem("Text entfernen", "remove")
+        kind.setCurrentIndex(kind.findData(rule.action))
+        text = QLineEdit(rule.text, placeholderText="z. B. Vattenfall", maxLength=200)
+        group = QLineEdit(rule.group, placeholderText="z. B. Stromanbieter", maxLength=40)
+        kind.currentIndexChanged.connect(lambda _: group.setEnabled(kind.currentData() == "group"))
+        group.setEnabled(rule.action == "group")
+        remove = button("", lambda: self.table.removeRow(self.table.indexAt(remove.parentWidget().pos()).row()), icon="schliessen", quiet=True)
+        remove.setToolTip("Regel löschen")
+        remove.setAccessibleName("Regel löschen")
+        for c, widget in enumerate((kind, text, group, remove)):
+            widget.setObjectName("quiet" if c == 3 else "compact")
+            holder = QWidget()
+            holder.setObjectName("clear")
+            box = QHBoxLayout(holder)
+            box.setContentsMargins(0, 0, 10 if c < 3 else 0, 0)
+            box.addWidget(widget)
+            self.table.setCellWidget(r, c, holder)
+        text.setFocus()
+
+    def _fields(self, r: int) -> list:
+        return [self.table.cellWidget(r, c).layout().itemAt(0).widget() for c in range(3)]
+
+    def rules(self) -> list[companies.Rule]:
+        out = []
+        for r in range(self.table.rowCount()):
+            kind, text, group = self._fields(r)
+            action = kind.currentData()
+            if text.text().strip() and (action == "remove" or group.text().strip()):
+                out.append(companies.Rule(action, text.text().strip(), group.text().strip() if action == "group" else ""))
+        return out
+
+    def export(self) -> None:
+        name, _ = QFileDialog.getSaveFileName(self, "Regeln exportieren", f"Regeln{companies.SUFFIX}", f"Regeln (*{companies.SUFFIX})")
+        if name and ask(self, "Regeln exportieren", "Die Datei ist nicht verschlüsselt. Gib sie nur weiter, wenn in den Regeln keine Namen "
+                                                    "von Patienten oder Privatpersonen stehen.", "Exportieren", "Abbrechen"):
+            try:
+                companies.export_rules(self.rules(), Path(name if name.endswith(companies.SUFFIX) else name + companies.SUFFIX))
+            except OSError as e:
+                QMessageBox.warning(self, "Regeln exportieren", f"Die Regeln konnten nicht gespeichert werden: {e.strerror}")
+
+    def load_file(self) -> None:
+        name, _ = QFileDialog.getOpenFileName(self, "Regeln importieren", "", f"Regeln (*{companies.SUFFIX})")
+        if name:
+            try:
+                new = companies.read_rules(Path(name))
+            except ValueError as e:
+                QMessageBox.warning(self, "Regeln importieren", str(e))
+                return
+            known = self.rules()
+            for rule in new:
+                if rule not in known:
+                    self.add(rule)
 
 
 class NameDialog(Dialog):

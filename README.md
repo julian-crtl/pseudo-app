@@ -49,9 +49,12 @@ prüfen (Word, PDF) → Rückfragen beantworten → Namen prüfen → PDF-Seiten
   Reihenfolge je Spalte. Auf der Seite „Spalten prüfen“ lässt sie sich ändern („Ganzer Name“ oder „Nachname Vorname“).
 - Verbleibende Rückfragen stehen gesammelt auf einer Seite; gleichartige lassen sich auf einmal beantworten.
 - Bankverbindungen: IBAN, Kontonummer, Kreditkarte, BIC/BLZ, Gläubiger-ID und Mandatsreferenz lassen sich ersetzen oder
-  schwärzen. Kontonummer mit BLZ und die passende IBAN bekommen dasselbe Pseudonym. In CSV-Exporten von Banksoftware wie
-  StarMoney wird der in Stücke geteilte Verwendungszweck dafür zusammengesetzt. **Noch nicht vollständig:** Unbekannte Namen
-  im Verwendungszweck werden nicht gefunden.
+  schwärzen. Kontonummer mit BLZ und die passende IBAN bekommen dasselbe Pseudonym.
+- CSV-Exporte von Banksoftware wie StarMoney werden erkannt. Der Verwendungszweck wird standardmäßig entfernt. Stellt man ihn unter
+  „Spalten prüfen“ auf „Text mit Namen“, setzt die App ihn aus seinen Teilen zusammen und durchsucht ihn. Dabei können Namen
+  übersehen werden. Spalten jeder Tabelle lassen sich dort auch durchsuchen oder leeren.
+- Firmen bekommen Pseudonyme nach Gruppe („Stromanbieter_001“): nach eigenen Regeln, der Kategorie aus der Banksoftware oder
+  mitgelieferten Stichwörtern. Eigene Regeln können auch Texte entfernen; sie liegen verschlüsselt im Projekt.
 - Medizinische Fachbegriffe („Clexane“, „Morbus Crohn“, „Weber nicht lateralisiert“) werden nicht als Name
   vorgeschlagen, sondern auf der Seite „Vorschläge prüfen“ gesammelt angezeigt. Die Wortliste stammt aus Wikidata (CC0)
   und lässt sich mit `werkzeug_medizin.py` neu bauen.

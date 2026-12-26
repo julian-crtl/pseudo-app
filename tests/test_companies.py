@@ -1,0 +1,176 @@
+"""Firmengruppen, eigene Regeln, Spalten entfernen, Verwendungszweck durchsuchen. Alles erfunden."""
+import csv
+
+import pytest
+from docx import Document
+
+from pseudo_app import companies
+from pseudo_app.companies import Rule, clean_group, is_company, keyword_group
+from pseudo_app.project import Project, ProjectStore
+from pseudo_app.tables import REMOVE, TEXT
+
+from test_address import everything_zip, lines
+from test_files import grid, make, run, undo
+
+HEAD = ["AgKto", "AgName1", "Betrag", "VWZ1", "VWZ2", "VWZ3", "BuchDatum", "Kategorie", "Kommentar"]
+
+
+def booking(name, amount, purpose, category="", comment=""):
+    parts = [purpose[i:i + 27].strip() for i in range(0, 81, 27)]
+    return ["DE89370400440532013000", name, amount, *parts, "05.02.2026", category, comment]
+
+
+ROWS = [booking("Erika Sommerfeld", "85,40", "Rechnung 4711 Behandlung vom 03.02. für Tim Sommerfeld", "Praxis", "Rückruf Max Aichinger"),
+        booking("Vattenfall Europe Sales GmbH", "-49,95", "Abschlag Vertragskonto 12345 Vattenfall Europe Sales"),
+        booking("VATTENFALL EUROPE SALES GMBH", "-51,00", "ABSCHLAG MÄRZ"),
+        booking("Huber Heizungsbau GmbH", "-500,00", "Wartung Aktenzeichen AZ-77/2026 Danke", "Haus & Hof"),
+        booking("AICHINGER MAX U. ANNA", "50,00", "MIETE FEBRUAR AN HERRN PETER OSTERLOH"),
+        booking("Lindqvist Consulting KG", "-5,00", "Kauf")]
+
+
+@pytest.fixture
+def export(tmp_path):
+    path = tmp_path / "umsaetze.csv"
+    path.write_text("".join(";".join(f'"{x}"' for x in r) + "\r\n" for r in [HEAD] + ROWS), "cp1252", newline="")
+    return path
+
+
+def read(result):
+    assert not result.error, result.error
+    return list(csv.reader(result.target.read_text("cp1252").splitlines(), delimiter=";"))
+
+
+def column(rows, name):
+    return [r[HEAD.index(name)] for r in rows[1:]]
+
+
+@pytest.mark.parametrize("name,group", [
+    ("Telekom Deutschland GmbH", "Telekommunikation"), ("Stadtwerke Musterstadt", "Stromanbieter"), ("AOK Bayern", "Krankenkasse"),
+    ("Heizung Huber e.K.", "Heizungsfirma"), ("Finanzamt Köln", "Behörde"), ("REWE Markt GmbH", "Supermarkt")])
+def test_groups(name, group):
+    assert is_company(name) and keyword_group(name) == group
+
+
+@pytest.mark.parametrize("name", ["Max Aichinger", "Otto Huber", "Peter Bahn", "Erika Post", "Anna Rossmann", "Hans Stark", "Bauer, Eva"])
+def test_people_are_not_companies(name):
+    assert not is_company(name)
+
+
+def test_group_names_are_usable():
+    assert clean_group("Strom & Gas") == "Strom_Gas" and clean_group("  ") == "Firma" and clean_group("person") != "Person"
+
+
+def test_bank_export_default(export, tmp_path):
+    p, res = run([export], Project("p"), tmp_path / "a")
+    out = read(res[0])
+    for name in ("VWZ1", "VWZ2", "VWZ3", "Kommentar"):
+        assert set(column(out, name)) == {""}                                   # Voreinstellung: entfernt
+    names = column(out, "AgName1")
+    assert names[1] == names[2] == "Stromanbieter_001" and names[3] == "Haus_Hof_001" and names[5] == "Firma_001"
+    assert names[0].startswith("Person_") and names[4].count("Person_") == 2
+    assert column(out, "Betrag") == column([HEAD] + ROWS, "Betrag") and out[0] == HEAD
+    assert not res[0].leaks and not res[0].hints
+    back = column(read(undo(res, p, tmp_path / "b")[0]), "AgName1")
+    assert back[1] == "Vattenfall Europe Sales GmbH" and back[5] == "Lindqvist Consulting KG"
+
+
+def test_rules(export, tmp_path):
+    rules = [Rule("group", "lindqvist", "Beratung"), Rule("group", "Huber", "Heizungsfirma"), Rule("remove", "Aktenzeichen")]
+    project = Project("p", rules=rules, column_rules={f"bank:vwz{n}": "none" for n in (1, 2, 3)})
+    _, res = run([export], project, tmp_path / "a")
+    out = read(res[0])
+    names = column(out, "AgName1")
+    assert names[5] == "Beratung_001" and names[3] == "Heizungsfirma_001"       # Regel geht vor Kategorie
+    whole = "".join("".join(r) for r in out)
+    assert "AZ-77" not in whole and "2026 Danke" not in whole and "Danke" in whole and "XXXXX" in whole
+
+
+def test_search_purpose(export, tmp_path):
+    project = Project("p", column_rules={f"bank:{n}": TEXT for n in ("vwz1", "vwz2", "vwz3", "kommentar")})
+    _, res = run([export], project, tmp_path / "a")
+    out = read(res[0])
+    whole = "\n".join(";".join(r) for r in out)
+    for gone in ("Sommerfeld", "Tim", "Aichinger", "AICHINGER", "OSTERLOH", "PETER", "Vattenfall", "VATTENFALL"):
+        assert gone not in whole, gone
+    for stays in ("Rechnung 4711", "Abschlag", "MIETE FEBRUAR", "Rückruf Person_"):
+        assert stays in whole, stays
+    assert "Stromanbieter_001" in column(out, "VWZ2")[1] + column(out, "VWZ3")[1]
+
+
+def test_modes(export, tmp_path):
+    _, res = run([export], Project("p", company_mode=companies.AS_PERSON), tmp_path / "a")
+    assert all("Person_" in n for n in column(read(res[0]), "AgName1"))
+    _, res = run([export], Project("p", company_mode=companies.KEEP), tmp_path / "b")
+    assert column(read(res[0]), "AgName1")[5] == "Lindqvist Consulting KG"
+    p, res = run([export], Project("p", company_mode=companies.BLACK), tmp_path / "c")
+    assert column(read(res[0]), "AgName1")[5] == "XXXXX" and not p.companies
+
+
+def test_other_tables_as_before_unless_chosen(tmp_path):
+    rows = [["Kunde", "Bemerkung"], ["Lindqvist Consulting KG", "Ansprechpartnerin Erika Sommerfeld"], ["Max Aichinger", "Stammkunde"]]
+    src = make(tmp_path / "a.xlsx", rows)
+    _, res = run([src], Project("p"), tmp_path / "a")
+    assert grid(res[0].target)[1] == ["Person_001", rows[1][1]]
+    _, res = run([src], Project("p", company_mode=companies.GROUPS, column_rules={"bemerkung": TEXT}), tmp_path / "b")
+    assert grid(res[0].target)[1][0] == "Firma_001" and "Sommerfeld" not in everything_zip(res[0].target)
+    _, res = run([src], Project("p", column_rules={"bemerkung": REMOVE}), tmp_path / "c")
+    raw = everything_zip(res[0].target)
+    assert "Stammkunde" not in raw and "Bemerkung" in raw and [r[1] for r in grid(res[0].target)[1:]] in ([None, None], ["", ""])
+
+
+def test_bank_choice_does_not_affect_other_tables(export, tmp_path):
+    project, _ = run([export], Project("p"), tmp_path / "a")
+    src = make(tmp_path / "b.xlsx", [["Name", "Kommentar"], ["Max Aichinger", "wichtig"]])
+    _, res = run([src], project, tmp_path / "b")
+    assert grid(res[0].target)[1][1] == "wichtig"
+
+
+def test_known_company_and_rule_in_word(tmp_path, export):
+    project, _ = run([export], Project("p", rules=[Rule("remove", "Vertragsnummer")]), tmp_path / "a")
+    d = Document()
+    d.add_paragraph("Die Vattenfall Europe Sales GmbH hat gekündigt, Vertragsnummer: V-123/45. Danke.")
+    d.save(tmp_path / "b.docx")
+    _, res = run([tmp_path / "b.docx"], project, tmp_path / "b")
+    assert lines(res[0].target) == ["Die Stromanbieter_001 hat gekündigt, █████. Danke."]
+
+
+def test_move_becomes_a_rule():
+    project = Project("p")
+    book = companies.CompanyBook(project)
+    a, b = book.learn("Lindqvist Consulting KG"), book.learn("Osterloh Service GmbH")
+    assert (a.code, b.code) == ("Firma_001", "Firma_002")
+    assert book.move(b.key, "IT Beratung").code == "IT_Beratung_001"
+    assert companies.CompanyBook(project).learn("OSTERLOH SERVICE GMBH").code == "IT_Beratung_001"
+    book.finish({a.key})
+    assert project.ignored_companies == [a.key]
+
+
+def test_new_rule_moves_known_company():
+    project = Project("p")
+    companies.CompanyBook(project).learn("Lindqvist Consulting KG")
+    project.rules.append(Rule("group", "Lindqvist", "Beratung"))
+    assert companies.CompanyBook(project).learn("Lindqvist Consulting KG").code == "Beratung_001"
+
+
+def test_rules_file_and_storage(tmp_path):
+    rules = [Rule("group", "Vattenfall", "Strom"), Rule("remove", "Aktenzeichen")]
+    companies.export_rules(rules, tmp_path / "r.pseudoregeln")
+    assert companies.read_rules(tmp_path / "r.pseudoregeln") == rules
+    (tmp_path / "x").write_text("[]")
+    with pytest.raises(ValueError):
+        companies.read_rules(tmp_path / "x")
+    store = ProjectStore.create("Bank", "geheim123")
+    store.project.rules = rules
+    companies.CompanyBook(store.project).learn("Vattenfall GmbH")
+    store.save()
+    assert b"Vattenfall" not in store.path.read_bytes()
+    again = ProjectStore.open(store.path, "geheim123").project
+    assert again.rules == rules and again.companies[0].code == "Strom_001"
+
+
+def test_own_output_again(export, tmp_path):
+    project, res = run([export], Project("p"), tmp_path / "a")
+    count = len(project.companies), len(project.persons)
+    project, again = run([res[0].target], project, tmp_path / "b")
+    assert (len(project.companies), len(project.persons)) == count
+    assert column(read(again[0]), "AgName1")[1] == "Stromanbieter_001"

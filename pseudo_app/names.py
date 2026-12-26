@@ -124,7 +124,7 @@ def is_placeholder(text: str) -> bool:
         or not any(c.isalpha() for c in text)
 
 
-_SPLIT = re.compile(r"(\s*[;/\n&+]\s*|\s+(?:und|u\.|and)\s+)")
+_SPLIT = re.compile(r"(\s*[;/\n&+]\s*|\s+(?:und|u\.|and|UND|U\.|AND)\s+)")
 
 
 def split_people(text: str) -> list[tuple[str | None, str]]:
@@ -206,6 +206,9 @@ class PhraseIndex:
         if value not in known:                      # Namensvetter: beide merken
             table[" ".join(tokens)] = (*known, value)
         self._max = max(self._max, len(tokens))
+
+    def add_phrase(self, tokens: tuple[str, ...], value) -> None:
+        self._add(self._entries, tokens, value)
 
     def add_name(self, name: ParsedName, value) -> None:
         self._add(self._entries, name.first_tokens + name.last_tokens, value)

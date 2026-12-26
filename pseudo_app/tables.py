@@ -18,6 +18,8 @@ from .project import FIRST, FULL, LAST
 
 NONE = "none"
 SWAPPED = "swapped"         # ganzer Name, Nachname steht ohne Komma vorn: "Müller Max"
+TEXT = "text"               # Freitext, in dem nach Namen gesucht wird
+REMOVE = "remove"           # Inhalt der Spalte wird geleert
 TABLE_SUFFIXES = {".xlsx", ".xls", ".csv"}
 
 _FULL = {"name", "namen", "vollername", "vollstaendigername", "vorundnachname", "vorundzuname",
@@ -46,6 +48,10 @@ _ACCOUNT = re.compile(r".*iban.*|(?:ag|qk|gegen|auftraggeber|empfaenger)?(?:kont
 _BANK = re.compile(r"(?:ag|qk)?(?:blz|bic|bankleitzahl)|bicswift(?:code)?|swift(?:code|bic)?")
 _CREDITOR = re.compile(r"glaeubiger(?:id|identifikation(?:snummer)?)?|creditorid")
 _MANDATE = re.compile(r"mandats?(?:referenz|ref|nr|nummer)")
+_PURPOSE_LIKE = re.compile(r".*(?:vwz|verwendungszweck).*|kommentar|notiz|bemerkung")
+_COUNTERPARTY = re.compile(r"(?:splittbuchung)?(?:ag|auftraggeber|empfaenger|beguenstigter?|zahlungs(?:pflichtiger?|empfaenger(?:in)?|beteiligter?))+(?:in)?(?:name)?|"
+                           r"name(?:auftraggeber|empfaenger|zahlungsbeteiligter|gegenkonto|beguenstigter?|zahlungspflichtiger?)+")
+_AMOUNT = re.compile(r"betrag.*|umsatz.*|origbtg|soll|haben")
 _PURPOSE = {"vwz", "verwendungszweck", "verwendungszweckzeile"}
 _GENDER = {"geschlecht", "gender", "sex", "anrede"}
 _OTHER = re.compile(r"(?:geb|geburt|datum|adresse|strasse|ort|plz|telefon|tel|mail|email|betrag|"
@@ -137,6 +143,8 @@ class Table:
     birth_col: int | None = None
     address_cols: dict[str, int] = field(default_factory=dict)      # Art -> Spalte
     purpose_cols: list[int] = field(default_factory=list)       # Verwendungszweck, von Banksoftware in Stücke geteilt
+    bank: bool = False      # Umsatzliste einer Bank oder Banksoftware
+    category_col: int | None = None
     detail_cols: dict[int, str] = field(default_factory=dict)       # Spalte -> Art (Geburt, Telefon, Versicherung)
 
     @property
@@ -158,16 +166,25 @@ class Table:
 
         StarMoney trennt nach 27 Zeichen mitten im Wort. Kürzere Stücke enden an einer Wortgrenze.
         """
-        if len(self.purpose_cols) < 2:
+        cols = [c for c in self.purpose_cols if c not in self.removed]
+        if len(cols) < 2:
             return "", []
         text, places = "", []
-        for c in self.purpose_cols:
+        for c in cols:
             if part := self.text(row, c):
                 if places and (loose or places[-1][2] - places[-1][1] < 27) and not text.endswith(" "):
                     text += " "
                 places.append((c, len(text), len(text) + len(part)))
                 text += part
         return text, places
+
+    @property
+    def removed(self) -> set[int]:
+        return {c.index for c in self.columns if c.kind == REMOVE}
+
+    def rule_key(self, header: str) -> str:
+        """Merkname einer Spaltenentscheidung. "Kommentar" in Bankdateien ist etwas anderes als anderswo."""
+        return ("bank:" if self.bank else "") + normalize_header(header)
 
     def birth(self, row: int) -> str:
         """Geburtsdatum der Zeile als ISO-Datum oder ""."""
@@ -184,6 +201,9 @@ class Table:
                 best, self.header_row = score, r
         header = self.rows[self.header_row] if self.header_row >= 0 else []
         width = max((len(r) for r in self.rows), default=0)
+        plain = [re.sub(r"\d", "", normalize_header(h)) for h in header]
+        self.bank = any(h in _PURPOSE for h in plain) and any(_AMOUNT.fullmatch(h) for h in plain)
+        self.category_col = plain.index("kategorie") if "kategorie" in plain else None
         for c in range(width):
             title = header[c] if c < len(header) and header[c] is not None else ""
             values = [v for r in range(self.data_start, len(self.rows))
@@ -210,9 +230,13 @@ class Table:
                 continue
             col = Column(c, str(title).strip() or f"Spalte {get_column_letter(c + 1)}",
                          NONE, True, list(dict.fromkeys(values))[:3])
-            remembered = rules.get(normalize_header(title)) if title else None
+            remembered = rules.get(self.rule_key(title)) if title else None
             if remembered:
                 col.kind, col.note = remembered, "wie zuletzt gewählt"
+            elif self.bank and _COUNTERPARTY.fullmatch(plain[c] if c < len(plain) else ""):
+                col.kind = FULL
+            elif self.bank and _PURPOSE_LIKE.fullmatch(plain[c] if c < len(plain) else ""):
+                col.kind, col.note = REMOVE, "enthält oft Namen, wird geleert"
             elif found in (FULL, FIRST, LAST):
                 col.kind = found
             elif found == "maybe":
@@ -373,6 +397,10 @@ def read_csv(path: Path) -> tuple[Table, CsvFormat]:
 
 
 def write_csv(path: Path, rows: list[list], fmt: CsvFormat) -> None:
-    with open(path, "w", encoding=fmt.encoding, newline="") as f:
+    try:        # ältere Zeichensätze kennen den schwarzen Balken nicht
+        "█".encode(fmt.encoding)
+    except UnicodeEncodeError:
+        rows = [[v.replace("█", "X") if isinstance(v, str) else v for v in row] for row in rows]
+    with open(path, "w", encoding=fmt.encoding, newline="", errors="replace") as f:
         csv.writer(f, delimiter=fmt.delimiter, lineterminator=fmt.newline,
                    quoting=csv.QUOTE_ALL if fmt.quoted else csv.QUOTE_MINIMAL).writerows(rows)

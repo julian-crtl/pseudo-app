@@ -525,3 +525,61 @@ def test_many_questions_at_once(window, tmp_path):
             box.setCurrentIndex(box.findText("Max Jost") if "Jost" in q.raw else box.count() - 1)
     w.questions_done()
     assert ui.PAGES[w.stack.currentIndex()] == "review" and w.review.rowCount() == 13
+
+
+def test_bank_export_in_the_interface(window, tmp_path):
+    app, w = window
+    from pseudo_app.companies import Rule
+    from pseudo_app.project import ProjectStore
+    from test_companies import HEAD, ROWS
+    path = tmp_path / "umsaetze.csv"
+    path.write_text("\r\n".join(";".join(f'"{x}"' for x in r) for r in [HEAD] + ROWS), "cp1252", newline="")
+    w.store = ProjectStore.create("Bank", "geheim123")
+    w.show_files()
+
+    def rules():
+        d = QApplication.activeModalWidget()
+        d.add(Rule("group", "Lindqvist", "Beratung"))
+        d.add(Rule("remove", "Aktenzeichen"))
+        d.add(Rule("group", "ohne Gruppe"))                 # unvollständig: wird nicht übernommen
+        shot(d, "23_regeln")
+        d.accept()
+
+    def options():
+        d = QApplication.activeModalWidget()
+        QTimer.singleShot(50, rules)
+        d.edit_rules()
+        shot(d, "24_optionen_firmen")
+        assert "(2)" in d.rules_button.text() and d.sizeHint().height() <= 540
+        d.accept()
+
+    QTimer.singleShot(50, options)
+    w.edit_options()
+    assert w.store.project.rules == [Rule("group", "Lindqvist", "Beratung"), Rule("remove", "Aktenzeichen")]
+    w.files = [ui.engine.load(path, Path(path.name), w.store.project)]
+    w.show_columns()
+    table = w.files[0].tables[0]
+    kinds = lambda: {c.header: c.kind for c in table.columns}
+    assert kinds()["VWZ1"] == kinds()["Kommentar"] == ui.REMOVE
+    app.processEvents()
+    assert w.bank_warning.isVisible()                        # IBANs würden stehen bleiben
+    shot(w, "25_bank_spalten")
+    w._protect_accounts()
+    assert not w.bank_warning.isVisible() and w.store.project.detail_modes["account"] == "code"
+    first = next(c for c in table.columns if c.header == "VWZ1")
+    box = w.kind_boxes[id(first)]
+    box.setCurrentIndex(box.findData(ui.TEXT))               # ein Teil umgestellt: alle Teile folgen
+    assert kinds()["VWZ2"] == ui.TEXT and kinds()["Kommentar"] == ui.REMOVE
+    box.setCurrentIndex(box.findData(ui.REMOVE))
+    w.search_names()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] in ("questions", "review"))
+    assert ui.PAGES[w.stack.currentIndex()] == "review"
+    codes = [w.review.item(r, 3).text() for r in range(w.review.rowCount())]
+    assert "Stromanbieter_001" in codes and "Beratung_001" in codes
+    r = codes.index("Stromanbieter_001")
+    shot(w, "26_firmen")
+    group = w.review.cellWidget(r, 2).layout().itemAt(0).widget()
+    group.setCurrentText("Energie")
+    group.lineEdit().editingFinished.emit()
+    assert w.review.item(r, 3).text() == "Energie_001"
+    assert any(x.group == "Energie" for x in w.resolver.project.rules)

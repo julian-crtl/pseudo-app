@@ -11,7 +11,7 @@ import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import address, details
+from . import address, companies, details
 from .project import STYLE_CODE, STYLE_FAKE, Project, data_dir
 
 SUFFIX = ".pseudoprofil"
@@ -32,23 +32,25 @@ class Settings:
     insurance: str = details.KEEP
     account: str = details.KEEP
     strip_metadata: bool = False
+    companies: str = companies.AUTO
 
     @classmethod
     def of(cls, project: Project) -> "Settings":
         return cls(project.style, project.address_mode, *(project.detail_modes.get(k, details.KEEP) for k in details.KINDS),
-                   project.strip_metadata)
+                   project.strip_metadata, project.company_mode)
 
     def apply(self, project: Project) -> None:
         project.style, project.address_mode = self.style, self.address_mode
         project.detail_modes = {k: getattr(self, k) for k in details.KINDS}
-        project.strip_metadata = self.strip_metadata
+        project.strip_metadata, project.company_mode = self.strip_metadata, self.companies
 
     @classmethod
     def checked(cls, data: object) -> "Settings":
         """Aus einer Datei: nur bekannte Werte annehmen."""
         modes = {details.KEEP, details.CODE, details.BLACK}
         allowed = {"style": {STYLE_CODE, STYLE_FAKE}, "address_mode": modes, "birth": modes | {details.YEAR},
-                   "phone": modes, "insurance": modes, "account": modes, "strip_metadata": {True, False}}
+                   "phone": modes, "insurance": modes, "account": modes, "strip_metadata": {True, False},
+                   "companies": {companies.AUTO, companies.AS_PERSON, companies.GROUPS, companies.KEEP, companies.BLACK}}
         if not isinstance(data, dict):
             raise ProfileError("Die Datei enthält keine gültigen Einstellungen.")
         for key, value in data.items():
@@ -63,6 +65,9 @@ class Settings:
         for title, mode in [("Adressen", self.address_mode)] + [(details.TITLES[k], getattr(self, k)) for k in details.KINDS]:
             if mode in verb:
                 parts.append(f"{title} {verb[mode]}")
+        if self.companies != companies.AUTO:
+            parts.append({companies.AS_PERSON: "Firmen wie Personen", companies.GROUPS: "Firmen in Gruppen", companies.KEEP: "Firmen bleiben",
+                          companies.BLACK: "Firmen schwärzen"}[self.companies])
         if self.strip_metadata:
             parts.append("Metadaten entfernen")
         return ", ".join(parts)

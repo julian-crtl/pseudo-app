@@ -35,6 +35,7 @@ _ORG = re.compile(r"\s*(?:GmbH|AG|KG|OHG|GbR|UG|mbH|SE|e\.\s?V\.|&|Stiftung|Inst
 
 _STREET = re.compile(r"(?:weg|platz|allee|gasse|ring|damm|ufer)$", re.I)
 
+_SMALL_WORDS = {"an", "herrn", "herr", "frau", "von", "für", "fuer", "und", "der", "die", "das", "in", "im", "zu", "mit", "bei", "dr", "familie"}
 CONTEXT = 38
 NAME_KINDS = (FULL, FIRST, LAST)
 
@@ -107,6 +108,8 @@ class _Finder:
         piece = text[start:end]
         if piece.endswith(".") and not re.search(r"\b\w\.$", piece):
             end, piece = end - 1, piece[:-1]
+        if {w.lower() for w in WORD.findall(piece)} <= _SMALL_WORDS:
+            return                                                  # "An Herrn"
         digits = sum(c.isdigit() for c in piece)
         misread = self.block.ocr and digits * 3 <= len(piece)       # "Mü1ler"
         if len(piece) < 2 or is_placeholder(piece) or digits and not misread \
@@ -214,7 +217,8 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
             words = m.group("name").split()
             if first_name_gender(words[0]) is not None and not _ORG.match(text, m.end()):
                 last = doc.char_span(*m.span(), alignment_mode="expand")
-                if last is not None and last[-1].pos_ == "PROPN":
+                # In Buchungstexten fehlt der Satzbau, da lieber einmal zu viel vorschlagen
+                if last is not None and (last[-1].pos_ == "PROPN" or block.part.startswith("Tabelle")):
                     f.add(*m.span(), False, 5)
 
     # Zweiter Durchgang: einzelne Namensteile, die im selben Dokument schon voll vorkommen

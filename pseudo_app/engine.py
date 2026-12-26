@@ -12,12 +12,13 @@ from typing import TYPE_CHECKING
 
 from openpyxl.utils import get_column_letter
 
-from . import address, details, docx, history, nameorder, pdf, tables, word_convert, xlsx_rewrite
+from . import address, companies, details, docx, history, nameorder, pdf, tables, word_convert, xlsx_rewrite
 from .blocks import Block, Span
-from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, parse_name, split_people
+from .lexicon import first_name_gender
+from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, parse_name, split_people, words
 from .project import FIRST, FULL, LAST, STYLE_FAKE, Person, Project
 from .resolver import Mentions, NameRef, Resolver
-from .tables import NONE, SWAPPED, TABLE_SUFFIXES, Table, classify_header, normalize_header
+from .tables import NONE, SWAPPED, TABLE_SUFFIXES, TEXT, Table, classify_header, normalize_header
 
 if TYPE_CHECKING:                       # das Sprachmodell wird erst bei Bedarf geladen
     from .detect import Hit, Suggestion
@@ -34,12 +35,34 @@ class FileProblem(Exception):
 
 
 @dataclass
+class CellBlock:
+    """Freitext einer Tabellenzeile: eine Zelle oder der zusammengesetzte Verwendungszweck."""
+    block: Block
+    table: int
+    row: int
+    places: list[tuple[int, int, int]]      # (Spalte, Anfang, Ende) im Text
+
+
+@dataclass
+class CompanyCell:
+    """Firma in einer Namensspalte."""
+    file: "SourceFile"
+    table: Table
+    row: int
+    col: int
+    name: str
+    category: str
+    mode: str
+
+
+@dataclass
 class SourceFile:
     path: Path
     relative: Path                      # Lage innerhalb des gewählten Ordners
     tables: list[Table] = field(default_factory=list)
     data: bytes = b""                   # Inhalt als .xlsx, .docx oder .pdf
     csv_format: tables.CsvFormat | None = None
+    cell_blocks: list[CellBlock] = field(default_factory=list)      # Freitext-Spalten in Tabellen
     blocks: list[Block] | None = None   # nur bei Word und PDF
     notes: list[str] = field(default_factory=list)
     manual: dict[int, list[tuple]] = field(default_factory=dict)    # PDF: selbst gezogene Balken
@@ -183,11 +206,11 @@ def remember_columns(project: Project, files: list[SourceFile]) -> None:
             if table.header_row < 0:
                 continue
             for col in table.columns:
-                key = normalize_header(col.header)
+                key = table.rule_key(col.header) if normalize_header(col.header) else ""
                 automatic = classify_header(col.header)
                 if key and (automatic not in (FULL, FIRST, LAST) and col.kind != NONE
                             or automatic in (FULL, FIRST, LAST, "maybe") and col.kind == NONE
-                            or key in project.column_rules):
+                            or table.bank or key in project.column_rules):
                     # Die Reihenfolge wird bei jeder Datei neu bestimmt
                     project.column_rules[key] = FULL if col.kind == SWAPPED else col.kind
 
@@ -203,9 +226,13 @@ class Scan:
         self.suggestions: list[Suggestion] = []
         self.terms: list[str] = []              # medizinische Fachbegriffe, bleiben stehen
         self.extra: list[str] = []
+        self.company_cells: list[CompanyCell] = []
+        self.firms = companies.CompanyBook(project)         # Firmen und eigene Regeln
         self.book = address.Book(project, address.KEEP)     # Adressen, füllt resolver()
         self.details = details.DetailBook(project)          # Geburtsdaten, Telefon-, Versichertennummern
         self._scan_tables()
+        for file in files:
+            file.cell_blocks = _cell_blocks(file)
         self._table_counts = [(ref, ref.count) for ref in self.mentions.refs.values()]
         self.scan_documents()
 
@@ -247,7 +274,12 @@ class Scan:
                         if not text or is_placeholder(text) or project.is_code(text) \
                                 or normalize_header(text) in ("name", "vorname", "nachname"):
                             continue
-                        pieces = split_people(text)
+                        mode = self._company_mode(table, text)
+                        if mode != companies.AS_PERSON:
+                            category = table.text(r, table.category_col) if table.category_col is not None else ""
+                            self.company_cells.append(CompanyCell(file, table, r, c, text.strip(), category or "", mode))
+                            continue
+                        pieces = _joint_names(split_people(text))
                         alone = sum(1 for name, _ in pieces if name) == 1
                         segments = []
                         for name, piece in pieces:
@@ -262,9 +294,18 @@ class Scan:
                         if any(s.ref for s in segments):
                             self.cells.append(CellHit(file, table, r, c, FULL, segments))
 
+    def _company_mode(self, table: Table, text: str) -> str:
+        if self.firms.rule_for(text):
+            return companies.BLACK if self.project.company_mode == companies.BLACK else companies.GROUPS
+        mode = self.project.company_mode
+        if mode == companies.AUTO:
+            mode = companies.GROUPS if table.bank else companies.AS_PERSON
+        return mode if mode == companies.AS_PERSON or companies.is_company(text) else companies.AS_PERSON
+
     @property
     def documents(self) -> list[SourceFile]:
-        return [f for f in self.files if f.blocks is not None]
+        """Dateien mit Fließtext, auch Tabellen mit durchsuchten Textspalten."""
+        return [f for f in self.files if f.blocks is not None or f.cell_blocks]
 
     def scan_documents(self) -> None:
         """Fließtext durchsuchen. Bekannte Namen aus Projekt und Tabellen helfen dabei."""
@@ -283,7 +324,8 @@ class Scan:
         rejected = {parse_name(s.raw).key for s in self.suggestions if not s.accepted}
         self.hits, terms = [], {}
         for file in self.documents:
-            for hit in detect.detect(file.blocks, known, tuple(self.extra)):
+            blocks = file.blocks if file.blocks is not None else [b.block for b in file.cell_blocks]
+            for hit in detect.detect(blocks, known, tuple(self.extra)):
                 if hit.term:
                     terms[hit.raw] = None
                 elif not Project.is_code(hit.raw):
@@ -328,7 +370,12 @@ class Scan:
         resolver = Resolver(project, mentions)
         self.book = address.Book(resolver.project, project.address_mode)
         self.details = details.DetailBook(resolver.project)
-        if project.address_mode != address.KEEP or self.details.on:
+        self.firms = companies.CompanyBook(resolver.project)
+        self.firms.skipped = set(resolver.project.ignored_companies)
+        for cell in self.company_cells:
+            if cell.mode == companies.GROUPS:
+                self.firms.learn(cell.name, cell.category)
+        if project.address_mode != address.KEEP or self.details.on or self.firms.rules_on:
             self._learn_other()
         return resolver
 
@@ -337,6 +384,7 @@ class Scan:
         def learn(text: str) -> None:
             self.book.learn_text(text)
             self.details.learn_text(text)
+            self.firms.learn_text(text)
 
         for file in self.files:
             for table in file.tables:
@@ -349,6 +397,8 @@ class Scan:
                 for text, _ in address.joined(file.blocks):
                     self.book.learn_text(text)
                 self.details.learn_blocks(file.blocks)
+                for block in file.blocks:
+                    self.firms.learn_text(block.text)
                 if file.is_pdf:
                     continue
                 # Absätze sind schon gelesen, hier nur noch Eigenschaften, Diagramme usw.
@@ -357,14 +407,16 @@ class Scan:
                     if text not in done:
                         learn(text)
             elif file.csv_format:
-                pieces = file.tables[0].purpose_cols if len(file.tables[0].purpose_cols) > 1 else []
+                pieces = set(file.tables[0].purpose_cols if len(file.tables[0].purpose_cols) > 1 else []) | file.tables[0].removed
                 for row in file.tables[0].rows:
                     for c, text in enumerate(row):
                         if c not in pieces:             # Bruchstücke sind oben schon zusammengesetzt
                             learn(text)
             else:
+                gone = {t.text(r, c) for t in file.tables for c in t.removed for r in range(t.data_start, len(t.rows))}
                 for _, text in xlsx_rewrite.all_texts(file.data):
-                    learn(text)
+                    if text not in gone:
+                        learn(text)
 
 
 # ---- Schreiben -----------------------------------------------------------
@@ -477,9 +529,10 @@ def row_address(table: Table, r: int, book: address.Book, learn: bool = False) -
 def row_details(table: Table, r: int, book: details.DetailBook, learn: bool = False) -> dict[tuple[int, int], str]:
     """Geburtsdaten, Telefon- und Versichertennummern einer Tabellenzeile."""
     out: dict[tuple[int, int], str] = {}
+    gone = table.removed
     for c, value in enumerate(table.rows[r]):
         kind = table.detail_cols.get(c)
-        if value is None or not book.on:
+        if value is None or not book.on or c in gone:
             continue
         if iso := tables.iso_date(value) if not isinstance(value, str) else "":
             if kind == details.BIRTH or iso in book.births:         # echtes Datum in der Zelle
@@ -506,6 +559,60 @@ def row_details(table: Table, r: int, book: details.DetailBook, learn: bool = Fa
         elif new := book.replacement(kind, key):
             out[(r, c)] = new
     return out
+
+
+def _joint_names(pieces: list[tuple[str | None, str]]) -> list[tuple[str | None, str]]:
+    """Gemeinschaftskonto "AICHINGER MAX U. ANNA": Anna bekommt den Nachnamen dazu."""
+    names = [n for n, _ in pieces if n]
+    if len(names) < 2 or len(words(names[0])) < 2:
+        return pieces
+    first = parse_name(nameorder.with_comma(names[0]) if nameorder.vote(names[0]) == nameorder.LAST_FIRST else names[0])
+    return [(f"{first.last}, {n.strip()}" if n and n != names[0] and len(words(n)) == 1 and first_name_gender(n.strip()) is not None
+             else n, text) for n, text in pieces]
+
+
+def _cell_blocks(file: SourceFile) -> list[CellBlock]:
+    """Texte aus Spalten, die nach Namen durchsucht werden sollen."""
+    out: list[CellBlock] = []
+    for n, table in enumerate(file.tables):
+        wanted = [c.index for c in table.columns if c.kind == TEXT]
+        whole = [c for c in table.purpose_cols if c in wanted] if len(table.purpose_cols) > 1 else []
+        for r in range(table.data_start, len(table.rows)) if wanted else ():
+            parts = [_join_purpose(table, r, whole)] if whole else []
+            parts += [(t, [(c, 0, len(t))]) for c in wanted if c not in whole and (t := table.text(r, c))]
+            for text, places in parts:
+                if text.strip():
+                    out.append(CellBlock(Block(f"Tabelle {n}", len(out), _readable_case(text)), n, r, places))
+    return out
+
+
+def _readable_case(text: str) -> str:
+    """Banken schreiben oft GROSS, das Sprachmodell braucht "Max Aichinger". Die Länge bleibt gleich."""
+    letters = [c for c in text if c.isalpha()]
+    if len(letters) < 6 or sum(c.isupper() for c in letters) < 0.8 * len(letters):
+        return text
+    titled = text.lower().title()
+    return titled if len(titled) == len(text) else text
+
+
+def _join_purpose(table: Table, r: int, cols: list[int]) -> tuple[str, list[tuple[int, int, int]]]:
+    """Verwendungszweck so zusammensetzen, wie er gemeint war: Wörterbuch entscheidet über das Leerzeichen."""
+    from .detect import model
+    known = lambda w: model().vocab.has_vector(w) or model().vocab.has_vector(w.lower()) or model().vocab.has_vector(w.title())
+    text, places = "", []
+    for c in cols:
+        part = table.text(r, c) or ""
+        if not part:
+            continue
+        if places and not text.endswith(" ") and not part.startswith(" "):
+            a, b = re.search(r"[^\W\d_]*$", text).group(), re.match(r"[^\W\d_]*", part).group()
+            full = places[-1][2] - places[-1][1] >= 27
+            inside = full and (a and b and (known(a + b) or not (known(a) and (known(b) or b[0].isupper() and not a.isupper())))
+                               or not a and not b and text[-1:] in "0123456789/-." and part[:1].isdigit())
+            text += "" if inside else " "
+        places.append((c, len(text), len(text) + len(part)))
+        text += part
+    return text, places
 
 
 def row_purpose(table: Table, r: int, find_spans) -> dict[tuple[int, int], str]:
@@ -536,10 +643,11 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
             unclear.add(project.pseudonyms(pids))
         return project.pseudonyms(pids)
 
-    book, more = scan.book, scan.details
+    book, more, firms = scan.book, scan.details, scan.firms
 
     def all_spans(text: str) -> list[Span]:
-        return _merge(_merge(more.spans(text), book.spans(text)), index.spans(text, render))
+        fixed = _merge(firms.rule_spans(text), _merge(more.spans(text), book.spans(text)))
+        return _merge(_merge(fixed, firms.name_spans(text, companies.GROUPS)), index.spans(text, render))
 
     def text_fn(text: str) -> str:
         spans = all_spans(text)
@@ -582,6 +690,16 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
                     changed = row_purpose(table, r, all_spans)
                     edits.setdefault(n, {}).update(changed)
                     result.replaced += bool(changed)
+            found = [h for h in hits.get(id(file), []) if h.ref and h.ref.pid is not None]
+            result.person_ids |= {h.ref.pid for h in found}
+            result.replaced += _text_columns(file, found, project, all_spans, edits)
+            result.replaced += _company_edits(scan, file, edits)
+            for n, table in enumerate(file.tables):
+                for c in table.removed:
+                    for r in range(table.data_start, len(table.rows)):
+                        if c < len(table.rows[r]) and table.rows[r][c] not in (None, ""):
+                            edits.setdefault(n, {})[(r, c)] = ""
+                            value_map[str(table.rows[r][c])] = address.BAR
             data, rows, notes = _apply_tables(file, edits, text_fn, value_map, project.strip_metadata)
             texts = _csv_texts(rows, file.tables[0]) if rows is not None else xlsx_rewrite.all_texts(data)
             persons = set(project.persons)
@@ -611,6 +729,42 @@ def preview_bars(scan: Scan, project: Project, file: SourceFile, skip: set[int])
     return pdf.page_bars(file.blocks, spans)
 
 
+def _hit_code(hit: Hit, project: Project) -> str:
+    """Pseudonym für einen Fund im Text: "Frau Schmidt" -> "Frau Winterfeld"."""
+    person, kind, name = project.persons[hit.ref.pid], hit.kind, parse_name(hit.raw)
+    if kind == FULL and project.style == STYLE_FAKE and len(name.tokens) == 1 and name.tokens[0] in person.name.last_tokens:
+        kind = LAST
+    return project.pseudonym(person.id, kind)
+
+
+def _text_columns(file: SourceFile, found: list[Hit], project: Project, all_spans, edits: dict) -> int:
+    """Gefundene Namen und alles Übrige in durchsuchten Textspalten ersetzen."""
+    count, by_block = 0, {}
+    for hit in found:
+        by_block.setdefault(id(hit.block), []).append((hit.start, hit.end, _hit_code(hit, project)))
+    for cell in file.cell_blocks:
+        table = file.tables[cell.table]
+        spans = _merge(all_spans(cell.block.text), by_block.get(id(cell.block), []))
+        for c, start, end in cell.places if spans else ():
+            mine = [(max(b, start) - start, min(e, end) - start, new if start <= b < end else "") for b, e, new in spans if b < end and start < e]
+            if mine:
+                edits.setdefault(cell.table, {})[(cell.row, c)] = apply_spans(table.text(cell.row, c) or "", mine)
+        count += len(spans)
+    return count
+
+
+def _company_edits(scan: Scan, file: SourceFile, edits: dict) -> int:
+    count, number = 0, {id(t): n for n, t in enumerate(file.tables)}
+    for cell in scan.company_cells:
+        key = companies.company_key(cell.name)
+        if cell.file is not file or cell.mode == companies.KEEP or key in scan.firms.skipped:
+            continue
+        new = address.BAR if cell.mode == companies.BLACK else scan.firms.render(key, cell.mode)
+        edits.setdefault(number[id(cell.table)], {})[(cell.row, cell.col)] = new
+        count += 1
+    return count
+
+
 def _table_edits(file: SourceFile, cell_hits: list[CellHit], project: Project, result: FileResult):
     edits: dict[int, dict[tuple[int, int], str]] = {}
     value_map: dict[str, str] = {}
@@ -637,20 +791,16 @@ def _document_spans(file: SourceFile, found: list[Hit], project: Project, index,
     addresses, more_spans = scan.book.block_spans(file.blocks), scan.details.block_spans(file.blocks)
     spans: dict[tuple[str, int], list[Span]] = {}
     for hit in found:
-        person, kind = project.persons[hit.ref.pid], hit.kind
-        name = parse_name(hit.raw)
-        if kind == FULL and project.style == STYLE_FAKE and len(name.tokens) == 1 \
-                and name.tokens[0] in person.name.last_tokens:
-            kind = LAST                             # "Frau Schmidt" -> "Frau Winterfeld"
         spans.setdefault((hit.block.part, hit.block.index), []).append(
-            (hit.start, hit.end, project.pseudonym(person.id, kind)))
+            (hit.start, hit.end, _hit_code(hit, project)))
     # Namen, die erst durch eine andere Datei bekannt wurden
     for block in file.blocks:
         own = spans.get((block.part, block.index), [])
         more = [s for s in index.spans(block.text, render)
                 if not any(s[0] < e and b < s[1] for b, e, _ in own)]
         place = (block.part, block.index)
-        both = _merge(_merge(more_spans.get(place, []), addresses.get(place, [])), own + more)
+        fixed = _merge(scan.firms.rule_spans(block.text), _merge(more_spans.get(place, []), addresses.get(place, [])))
+        both = _merge(_merge(fixed, scan.firms.name_spans(block.text, companies.GROUPS)), own + more)
         if both:
             spans[(block.part, block.index)] = both
     return spans
@@ -689,7 +839,9 @@ def check(texts, relative: Path, project: Project, persons: set[int],
         for start, end, _, _ in index.find(text):
             leaks[f"{where}: „{text[start:end]}“"] = None
         if scan is not None:
-            for found in [f"Adresse „{a}“" for a in scan.book.remaining(text)] + scan.details.remaining(text):
+            for found in [f"Adresse „{a}“" for a in scan.book.remaining(text)] + scan.details.remaining(text) \
+                    + [f"Firma „{text[s:e]}“" for s, e, _ in scan.firms.name_spans(text, companies.GROUPS)] \
+                    + [f"Text „{text[s:e]}“" for s, e, _ in scan.firms.rule_spans(text)]:
                 hints[f"{where}: {found} kommt noch vor."] = None
         rest = fakes.replace(text, lambda _: "")
         if parse_name(rest).key in ignored:

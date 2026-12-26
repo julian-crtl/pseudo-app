@@ -52,12 +52,18 @@ def export(tmp_path):
     return path
 
 
+def run_text(inputs, project, folder):
+    """Wie run(), aber der Verwendungszweck bleibt und wird durchsucht."""
+    project.column_rules = {f"bank:vwz{n}": tables.NONE for n in (1, 2, 3)}
+    return run(inputs, project, folder)
+
+
 def read(path):
     return list(csv.reader(path.read_text("cp1252").splitlines(), delimiter=";"))
 
 
 def test_starmoney_export(export, tmp_path):
-    p, res = run([export], project(CODE, birth=CODE), tmp_path / "a")
+    p, res = run_text([export], project(CODE, birth=CODE), tmp_path / "a")
     out = read(res[0].target)
     col = HEAD.index
     own = out[1][col("QkIBAN")]
