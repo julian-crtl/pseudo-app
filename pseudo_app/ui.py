@@ -1,10 +1,12 @@
 """Hauptfenster: Projekt -> Dateien -> Spalten -> Vorschläge -> Namen -> PDF -> Ergebnis."""
 from __future__ import annotations
 
+import re
 import sys
 import time
 from collections import Counter
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QThread, QTimer, QUrl, Signal
@@ -14,16 +16,16 @@ from PySide6.QtWidgets import (
     QListWidget, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import __version__, address, assist, companies, details, engine, history, llm, pdf, profiles, theme
+from . import __version__, address, assist, companies, details, diagnose, engine, history, llm, pdf, profiles, theme, verdict
 from .llm import assistant
 from .names import locate, parse_name
 from .profiles import Settings
-from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, list_projects
+from .project import BACKUP, FIRST, FULL, LAST, ProjectStore, WrongPassword, back_up, backup_name, data_dir, list_projects, load_backup
 from .resolver import Resolver, german_date
 from .tables import COMPANY, NONE, REMOVE, SWAPPED, TEXT
 from .widgets import (Dialog,
-    DropArea, FileImage, FolderButton, MissingDialog, NameRow, NamesDialog, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, RestoreDialog,
-    add_row, ask, button, check_item, label, make_table, row, tool)
+    DropArea, FileImage, FolderButton, HelpDialog, MissingDialog, NameRow, NamesDialog, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, ReportDialog, RestoreDialog,
+    add_row, ask, button, check_item, choose, label, make_table, row, tool)
 
 APP_NAME = "Pseudonymisierer"
 OTHER_PERSON = "Eine andere Person"
@@ -87,6 +89,7 @@ class Worker(QThread):
         except Cancelled:
             self.stopped.emit()
         except Exception as e:                          # nie ohne Meldung abstürzen
+            diagnose.record(e)
             self.failed.emit(f"{type(e).__name__}: {e}")
         else:
             self.done.emit(result)
@@ -145,6 +148,9 @@ class MainWindow(QMainWindow):
         self.restoring = False
         self.auto = False                       # True: nur bei Unsicherheit anhalten
         self.points: list[Point] = []           # offene Punkte neben den Rückfragen zu Personen
+        self.work_step, self.step_since = 0, 0.0
+        self.last_results: list[engine.FileResult] = []
+        self.last_level = ""                    # Ampel des letzten Durchlaufs
         self.base = None                        # Projektstand vor dem letzten Speichern, solange Entscheidungen geändert werden
         self.scanning = self.scan_again = False
         self.states: dict[str, str] = {}
@@ -176,6 +182,7 @@ class MainWindow(QMainWindow):
         narrow = self.width() < 1180
         self.sidebar.setFixedWidth(196 if narrow else 224)
         self.details.setFixedWidth(274 if narrow else 312)
+        self.help_buttons[0].setText("Hilfe" if narrow else "Anleitung")
         self.bar_side.setFixedWidth(274 if narrow else 312)
         self.profile_button.setMaximumWidth(140 if narrow else 280)
         self._show_profile()
@@ -254,7 +261,15 @@ class MainWindow(QMainWindow):
             self._go("work")
             self.shield.hide()                  # hier gibt es nur „Abbrechen“
 
+    def _measure(self, last: bool = False) -> None:
+        """Dauer der Arbeitsschritte für den Fehlerbericht."""
+        now = time.monotonic()
+        if self.step_since:
+            diagnose.step((["Lesen", "Namen einsetzen"] if self.restoring else ["Lesen", "Verstehen", "Suchen", "Speichern"])[self.work_step], now - self.step_since)
+        self.step_since = 0.0 if last else now
+
     def _set_step(self, step: int) -> None:
+        self._measure()
         self.work_step = step
         names = ["Dateien lesen", "Echte Namen einsetzen"] if self.restoring else STEPS
         while self.step_box.count():
@@ -291,6 +306,8 @@ class MainWindow(QMainWindow):
 
     def _run(self, text: str, job, done, total: int = 0, step: int | None = None) -> None:
         """Lange Arbeit im Hintergrund. `step`: Schritt der Anzeige, None = kurze Zwischenrechnung."""
+        if step == READ:
+            diagnose.begin()
         if not self.running and step == READ:
             self.started = time.monotonic()
         elif not self.started:
@@ -321,6 +338,7 @@ class MainWindow(QMainWindow):
 
         def finish(then) -> None:
             self.running = False
+            self._measure(last=True)
             self.work_delay.stop()
             self.shield.hide()
             then()
@@ -335,6 +353,7 @@ class MainWindow(QMainWindow):
                 QApplication.alert(self)        # blinkt in der Taskleiste
 
         def broken(message: str) -> None:
+            message += "\n\nPassiert das öfter, klicke links unten auf „Problem melden“."
             self._stopped("Abgebrochen, weil ein Fehler aufgetreten ist. Es wurden keine Kopien gespeichert.")
             QMessageBox.critical(self, "Fehler", f"Das hat leider nicht geklappt.\n\n{message}")
 
@@ -388,13 +407,21 @@ class MainWindow(QMainWindow):
         box.addWidget(area, 1)
         self.project_actions = [button("Bekannte Namen", self.show_names, icon="leute"),
                                 button("Wiederherstellen", self.restore_files, icon="rueckgaengig"),
+                                button("Projekt sichern", self.back_up, icon="sichern"),
                                 button("Projekt schließen", self.show_start, icon="schliessen")]
         self.project_actions[1].setToolTip("In pseudonymisierten Dateien wieder die echten Namen einsetzen")
         for item in self.project_actions:
             item.setObjectName("project")
             box.addWidget(item)
+        self.help_buttons = [button("Anleitung", lambda: HelpDialog(self).exec(), quiet=True), button("Problem melden", self.report_problem, quiet=True)]
+        for item in self.help_buttons:
+            item.setStyleSheet("padding: 6px 3px; min-width: 0;")
+        links = row(*self.help_buttons, None)
+        links.setContentsMargins(6, 0, 0, 0)
+        links.setSpacing(4)
+        box.addLayout(links)
         safe = QHBoxLayout()
-        safe.setContentsMargins(12, 10, 0, 0)
+        safe.setContentsMargins(12, 4, 0, 0)
         safe.setSpacing(9)
         lock = label("", wrap=False)
         lock.setPixmap(theme.icon("schloss", theme.MUTED, 16).pixmap(QSize(16, 16)))
@@ -439,7 +466,7 @@ class MainWindow(QMainWindow):
         page.body.addWidget(self.start_title)
         page.body.addWidget(self.start_info)
         page.body.addSpacing(8)
-        page.body.addLayout(row(button("Neues Projekt", self.new_project, True, icon="plus"), None))
+        page.body.addLayout(row(button("Neues Projekt", self.new_project, True, icon="plus"), button("Projekt laden …", self.load_backup), None))
         page.body.addStretch(3)
         page.title.hide()
         page.info.hide()
@@ -466,6 +493,65 @@ class MainWindow(QMainWindow):
             self.store = ProjectStore.create(dialog.name.text().strip(), dialog.pw1.text())
             self._save_list()
             self.show_files()
+
+    def back_up(self) -> None:
+        project = self.store.project
+        last = f" Zuletzt gesichert am {german_date(project.last_backup)}." if project.last_backup else ""
+        name, _ = QFileDialog.getSaveFileName(self, "Projekt sichern (am besten auf einem anderen Gerät)." + last,
+                                              str(Path.home() / f"{re.sub(r'[^\w -]', '_', project.name)} {date.today():%Y-%m-%d}{BACKUP}"), f"Projektsicherung (*{BACKUP})")
+        if not name:
+            return
+        target = Path(name if name.endswith(BACKUP) else name + BACKUP)
+        try:
+            back_up(self.store, target)
+        except OSError as e:
+            diagnose.record(e)
+            QMessageBox.critical(self, "Projekt sichern", f"Die Sicherung konnte nicht gespeichert werden: {e.strerror or e}")
+            return
+        self._show_backup()
+        QMessageBox.information(self, "Projekt gesichert", f"Gespeichert als {target.name}.\n\nDie Datei ist verschlüsselt und braucht das Passwort dieses Projekts. "
+                                                           "Bewahre sie nicht nur auf diesem Computer auf.")
+
+    def _show_backup(self) -> None:
+        last = self.store.project.last_backup if self.store else ""
+        self.project_actions[2].setToolTip(f"Zuletzt gesichert am {german_date(last)}" if last else "Dieses Projekt wurde noch nie gesichert")
+
+    def load_backup(self) -> None:
+        file, _ = QFileDialog.getOpenFileName(self, "Projekt laden", str(Path.home()), f"Projektsicherung (*{BACKUP} *.pseudo *.bak)")
+        if not file:
+            return
+        try:
+            name = backup_name(Path(file))
+        except ValueError as e:
+            QMessageBox.warning(self, "Projekt laden", str(e))
+            return
+        dialog = PasswordDialog(self, name)
+        while dialog.exec():
+            try:
+                saved = ProjectStore.open(Path(file), dialog.edit.text()).project
+                replace = False
+                if name.casefold() in {n.casefold() for n, _ in list_projects()}:
+                    when = f" vom {german_date(saved.last_backup)}" if saved.last_backup else ""
+                    choice = choose(self, "Projekt laden", f"Ein Projekt „{name}“ gibt es schon. Was soll mit der Sicherung{when} geschehen?",
+                                    ["Als zweites Projekt laden", "Vorhandenes ersetzen"])
+                    if choice is None:
+                        return
+                    replace = choice == 1
+                self.store = load_backup(Path(file), dialog.edit.text(), replace)
+            except WrongPassword:
+                dialog.wrong()
+                continue
+            except (ValueError, KeyError, TypeError, OSError) as e:
+                diagnose.record(e)
+                QMessageBox.critical(self, "Projekt laden", "Die Sicherung ist beschädigt oder stammt aus einer neueren Version der App.")
+                return
+            self.show_files()
+            return
+
+    def report_problem(self) -> None:
+        def build(note: str) -> str:
+            return diagnose.report(self.store.project if self.store else None, self.scan, self.last_results, self.last_level, note)
+        ReportDialog(self, build).exec()
 
     def open_project(self, path: Path, name: str) -> None:
         if self.store is not None and self.store.path == path:
@@ -588,6 +674,7 @@ class MainWindow(QMainWindow):
 
     # ---- Optionen und Profile
     def _show_options(self) -> None:
+        self._show_backup()
         self.option_button.setToolTip(Settings.of(self.store.project).summary())
         self._show_profile()
 
@@ -614,8 +701,12 @@ class MainWindow(QMainWindow):
             action.setToolTip(p.settings.summary())
             action.setCheckable(True)
             action.setChecked(current is not None and p.id == current.id and not changed)
-        if menu.isEmpty():
-            menu.addAction("Noch keine Profile angelegt").setEnabled(False)
+        known = {p.name.casefold() for p in profiles.load()}
+        if fresh := [n for n, _ in profiles.TEMPLATES if n.casefold() not in known]:
+            menu.addSection("Vorlagen")
+            for name in fresh:
+                action = menu.addAction(name, lambda name=name: self.apply_profile(profiles.from_template(name)))
+                action.setToolTip(dict(profiles.TEMPLATES)[name].summary())
         menu.addSeparator()
         menu.addAction("Profile verwalten …", self.manage_profiles)
         return menu
@@ -1894,6 +1985,14 @@ class MainWindow(QMainWindow):
         self.result_tree.setItemsExpandable(False)
         self.result_tree.setIconSize(QSize(16, 16))
         self.result_tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.verdict = QFrame()
+        self.verdict_title, self.verdict_text = label("", "subtitle"), label("")
+        inside = QVBoxLayout(self.verdict)
+        inside.setContentsMargins(16, 12, 16, 12)
+        inside.setSpacing(4)
+        inside.addWidget(self.verdict_title)
+        inside.addWidget(self.verdict_text)
+        page.body.addWidget(self.verdict)
         page.body.addWidget(self.result_tree, 1)
         self.folder_button = button("Ordner öffnen", self.open_folder)
         self.change_button = button("Entscheidungen ändern", self.change_decisions)
@@ -2025,7 +2124,15 @@ class MainWindow(QMainWindow):
         project = self.store.project
         kept = [details.TITLES[k] for k in details.KINDS if project.detail_modes.get(k, details.KEEP) == details.KEEP]
         kept = (["Adressen"] if project.address_mode == address.KEEP else []) + kept + ["Diagnosen"]
-        self.result_info.setText(saved + ("Bitte sieh dir die orangen Hinweise an. " if problems else "") + "Sieh die Kopien vor dem Weitergeben kurz an. Stehen geblieben sind zum Beispiel: "
+        self.last_results = results
+        self.verdict.setVisible(bool(folder) and not self.restoring)
+        if folder and not self.restoring:
+            self.last_level, reasons = verdict.judge(results, self.scan, assistant.ready())
+            self.verdict.setObjectName(f"verdict_{self.last_level}")
+            self.verdict.setStyleSheet(theme.verdict_style(self.last_level))
+            self.verdict_title.setText(verdict.TITLES[self.last_level])
+            self.verdict_text.setText("\n".join([f"• {r}" for r in reasons] + [verdict.ALWAYS]))
+        self.result_info.setText(saved + "Mit den jetzigen Optionen bleiben zum Beispiel stehen: "
                                  + ", ".join(kept) + "." if not self.restoring else "Diese Dateien enthalten wieder echte Namen.")
         self._go("result")
 
@@ -2062,8 +2169,19 @@ def _model_test() -> int:
     return 0 if [c.kind for c in table.columns] == [FULL, NONE, TEXT] and groups.get("Schreinerei Holzwurm") == "Handwerker" else 9
 
 
+def _unexpected(kind, error, trace) -> None:
+    """Fehler in der Oberfläche: merken und melden, statt still weiterzulaufen."""
+    sys.__excepthook__(kind, error, trace)
+    if issubclass(kind, Exception):
+        diagnose.record(error)
+        QMessageBox.critical(None, "Unerwarteter Fehler", "Das hat leider nicht geklappt. Deine Originale sind unverändert.\n\n"
+                                                          "Mit „Problem melden“ links unten kannst du einen Bericht ohne persönliche Daten speichern.")
+
+
 def main() -> int:
     app = make_app()
+    if not any(a.startswith("--selbsttest") for a in sys.argv):
+        sys.excepthook = _unexpected
     window = MainWindow()
     window.show()
     if "--selbsttest-modell" in sys.argv:   # vom Build genutzt: rechnet das große Sprachmodell nach der Installation?
@@ -2088,5 +2206,7 @@ def main() -> int:
         found = ner.find(["Miete Februar Emilia Stolte", "Vattenfall Europe Sales"])
         if not found[0] or not found[0][0].is_person or not found[1] or found[1][0].is_person or not companies.directory():
             return 7                            # zweites Sprachmodell oder Firmenverzeichnis fehlt
+        if len(HelpDialog(window).topics) < 5 or window.windowIcon().isNull():
+            return 9                            # Anleitung oder Logo fehlt
         return 0 if "IBM Plex Sans" in QFontDatabase.families() and not theme.icon("plus").isNull() else 5
     return app.exec()

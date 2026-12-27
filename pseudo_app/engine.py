@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from openpyxl.utils import get_column_letter
 
-from . import address, companies, custom, details, docx, history, nameorder, pdf, tables, word_convert, xlsx_rewrite
+from . import address, companies, custom, details, diagnose, docx, history, nameorder, pdf, tables, word_convert, xlsx_rewrite
 from .blocks import PURPOSE, Block, Span
 from .lexicon import SURNAMES, first_name_gender
 from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, locate, parse_name, split_people, words
@@ -193,6 +193,7 @@ def load(path: Path, relative: Path, project: Project, status=lambda text: None)
         raise FileProblem("Für alte .doc-Dateien muss Microsoft Word auf diesem Computer installiert "
                           "sein. Alternativ die Datei in Word als .docx speichern.") from e
     except Exception as e:
+        diagnose.record(e)
         if source.data[:4] == b"\xd0\xcf\x11\xe0":
             raise FileProblem("Die Datei ist mit einem Passwort geschützt. Bitte zuerst in "
                               "Excel oder Word den Schutz entfernen.") from e
@@ -660,12 +661,12 @@ class Scan:
             return
         from . import assist
         texts = list(dict.fromkeys(b.text for f in self.documents for b in (f.blocks if f.blocks is not None else [c.block for c in f.cell_blocks])))
-        found, self.own_unread = assist.own_texts(texts, self.project.custom, status, unsure := [])
+        found, self.own_unread = assist.own_texts(texts, [f for f in self.project.custom if not f.exact], status, unsure := [])
         for field, value, passage in found:
             if not self._is_code(value):
                 self.add_own(field.kind, value, passage)
         # Weiche Angaben wie "Hobby" übersieht das Modell eher: Satz für Satz nachkontrollieren, Neues dem Nutzer zeigen
-        soft = [f for f in self.project.custom if not f.numeric]
+        soft = [f for f in self.project.custom if not f.numeric and not f.exact]
         known = {f.kind: {v for k, v, _ in self.own_hits if k == f.kind} for f in soft}
 
         def done(field: custom.Field, sentence: str) -> bool:
@@ -798,7 +799,7 @@ def try_fields(path: Path, fields: list[custom.Field], status=lambda text: None)
         for text in texts:
             book.learn_text(text)
         prose = [c.block.text for c in _cell_blocks(file)]
-    found, unread = assist.own_texts(list(dict.fromkeys(prose)), project.custom, status)
+    found, unread = assist.own_texts(list(dict.fromkeys(prose)), [f for f in project.custom if not f.exact], status)
     for f, value, passage in found:
         book.learn_custom(f.kind, value, passage)
     whole = "\n".join(texts)
@@ -866,6 +867,7 @@ def _export(files: list[SourceFile], folder: Path, subfolder: str, progress, con
         except OSError as e:
             result.error = f"Konnte nicht gespeichert werden: {e.strerror or e}"
         except Exception as e:
+            diagnose.record(e)
             result.error = f"Unerwarteter Fehler ({type(e).__name__}). Es wurde nichts gespeichert."
         results.append(result)
         progress(i + 1)

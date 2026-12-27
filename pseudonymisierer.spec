@@ -12,7 +12,8 @@ for package in ("spacy_legacy", "spacy_loggers", "srsly", "cymem", "preshed", "m
     datas += copy_metadata(package)
 hidden += ["spacy_legacy", "spacy_loggers", "srsly.msgpack.util", "cymem.cymem", "preshed.maps", "murmurhash.mrmr", "blis.py"]
 datas += collect_data_files("gender_guesser")
-datas += [("pseudo_app/daten/modell", "pseudo_app/daten/modell"), ("pseudo_app/daten/firmen.txt", "pseudo_app/daten")]
+datas += [("pseudo_app/daten/modell", "pseudo_app/daten/modell"), ("pseudo_app/daten/firmen.txt", "pseudo_app/daten"),
+          ("pseudo_app/daten/anleitung.md", "pseudo_app/daten")]
 datas += [("pseudo_app/daten/Latin.traineddata", "pseudo_app/daten"), ("pseudo_app/daten/medizin.txt", "pseudo_app/daten"),
           ("pseudo_app/daten/schriften", "pseudo_app/daten/schriften"), ("pseudo_app/daten/symbole", "pseudo_app/daten/symbole")]
 if Path("pseudo_app/daten/llama/llama-server.exe").exists():        # nur unter Windows, siehe hole_sprachdaten.py

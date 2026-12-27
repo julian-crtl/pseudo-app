@@ -97,6 +97,21 @@ class Profile:
     settings: Settings
 
 
+# Fertige Vorlagen. Beim Auswählen entsteht daraus ein eigenes Profil, das sich ändern lässt.
+_ALL = dict(address_mode=address.CODE, birth=details.CODE, phone=details.CODE, insurance=details.CODE, account=details.CODE, strip_metadata=True)
+TEMPLATES = [
+    ("Immobilien", Settings(**_ALL, custom=[custom.Field("Grundbuchblatt", "1187"), custom.Field("Flurstück", "118/3"), custom.Field("Steuernummer", "111/2222/3333"),
+                                            custom.Field("E-Mail-Adresse")])),
+    ("Arztpraxis", Settings(**_ALL, custom=[custom.Field("Patientennummer"), custom.Field("Fallnummer"), custom.Field("E-Mail-Adresse")])),
+    ("Finanzen", Settings(**_ALL, custom=[custom.Field("Steuernummer", "111/2222/3333"), custom.Field("Steuer-ID"), custom.Field("Kundennummer"),
+                                          custom.Field("Vertragsnummer"), custom.Field("E-Mail-Adresse")]))]
+
+
+def from_template(name: str) -> Profile:
+    """Vorlage als Profil. Gibt es schon ein Profil dieses Namens, gilt dieses: Es kann angepasst sein."""
+    return by_name(name) or save(name, next(s for n, s in TEMPLATES if n == name))
+
+
 def _path() -> Path:
     return data_dir() / "profile.json"
 

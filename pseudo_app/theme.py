@@ -18,7 +18,7 @@ DEEP, BG, PANEL, RAISED = "#0e0f11", "#16181b", "#1f2226", "#2b3036"
 LINE, EDGE, SELECT = "#33383e", "#4a5159", "#26303d"
 TEXT, MUTED, FAINT = "#eef0f2", "#a9b0b9", "#767e88"
 ACCENT, ACCENT_HOVER, ON_ACCENT = "#9cc4ff", "#b9d5ff", "#0d1b2e"
-WARN, ERROR = "#ffb482", "#ff9d97"
+WARN, ERROR, GOOD = "#ffb482", "#ff9d97", "#8fd6a8"
 SELECTION_BLUE = "#2f7de1"
 
 # Zustand -> (Farbe, gefüllter Punkt?)
@@ -38,6 +38,7 @@ _ICONS = {
     "balken": '<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><rect x="8" y="10" width="8" height="4" fill="{c}"/>',
     "zeiger": '<path d="M6 4l12 8-5 1.200L10.500 19z"/>',
     "leute": '<circle cx="9" cy="8" r="3.500"/><path d="M3 20c0-3.500 2.700-6 6-6s6 2.500 6 6M16 5a3.200 3.200 0 0 1 0 6M18 14.500c2 .8 3 2.800 3 5.500"/>',
+    "sichern": '<path d="M12 4v11M7.500 11l4.500 4.500L16.500 11M4 20h16"/>',
     "schliessen": '<path d="M6 6l12 12M18 6L6 18"/>',
 }
 
@@ -77,6 +78,12 @@ def logo() -> QIcon:
     for size in (16, 20, 24, 32, 40, 48, 64, 128, 256, 512):
         result.addPixmap(logo_pixmap(size, 0.09 if sys.platform == "darwin" else 0))
     return result
+
+
+def verdict_style(level: str) -> str:
+    """Ampel: farbiger Rand und Titel. Die Bedeutung steht immer auch im Text."""
+    color = {"good": GOOD, "look": WARN, "stop": ERROR}[level]
+    return f"QFrame#verdict_{level} {{ background: {PANEL}; border: 1px solid {color}; border-radius: 8px; }} QLabel#subtitle {{ color: {color}; }}"
 
 
 def dot(state: str) -> QIcon:

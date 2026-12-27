@@ -382,6 +382,8 @@ def own_passages(texts: list[str]) -> list[str]:
 
 def own_texts(texts: list[str], fields: list[custom.Field], status=lambda text: None, unsure: list | None = None) -> tuple[list[tuple[custom.Field, str, str]], int]:
     """Eigene Angaben im Fließtext: ([(Angabe, Fundstelle, Abschnitt)], Zahl der nicht gelesenen Abschnitte)."""
+    if not fields:
+        return [], 0
     passages, found, verdicts, unread = own_passages(texts), [], {}, 0
     if passages and assistant.available():
         _starting(status)

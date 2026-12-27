@@ -416,7 +416,7 @@ def test_profiles(window, tmp_path, monkeypatch):
     w.store = ProjectStore.create("Eins", "geheim123")
     w.show_files()
     assert w.profile_button.text() == "Kein Profil"
-    assert [a.text() for a in w._build_profile_menu().actions() if a.text()] == ["Noch keine Profile angelegt", "Profile verwalten …"]
+    assert [a.text() for a in w._build_profile_menu().actions() if a.text()] == ["Vorlagen", "Immobilien", "Arztpraxis", "Finanzen", "Profile verwalten …"]
 
     # Aus den Optionen heraus speichern
     def name_it():
@@ -878,3 +878,65 @@ def test_add_what_is_missing(window, tmp_path, value, kind):
     assert len(out) == 1 and value not in text and "Lehrer" not in text        # dieselbe Kopie, neu gespeichert
     if kind.startswith("eigen"):
         assert ProjectStore.open(w.store.path, "geheim123").project.custom[0].learned == [value]
+
+
+def test_help_report_and_backup(window, tmp_path, monkeypatch):
+    app, w = window
+    from pseudo_app import project, widgets
+    from pseudo_app.project import ProjectStore
+    seen = {}
+
+    def read():
+        d = QApplication.activeModalWidget()
+        shot(d, "40_anleitung")
+        texts = []
+        for r in range(d.list.count()):
+            d.list.setCurrentRow(r)
+            texts.append(d.view.toPlainText())
+        seen["help"] = d.list.count() == 8 and all(len(t) > 100 and "**" not in t for t in texts)
+        d.accept()
+    QTimer.singleShot(50, read)
+    next(b for b in w.sidebar.findChildren(widgets.QPushButton) if b.text() == "Anleitung").click()
+    assert seen["help"]
+    for size in ((1240, 800), (960, 540)):                  # nicht abgeschnitten
+        w.resize(*size)
+        app.processEvents()
+        assert all(b.width() >= b.sizeHint().width() for b in w.help_buttons), size
+    w.resize(1240, 800)
+
+    def report():
+        d = QApplication.activeModalWidget()
+        d.note.setPlainText("Balken fehlte")
+        assert "Balken fehlte" in d.view.toPlainText() and "Computer" in d.view.toPlainText()
+        shot(d, "41_problem")
+        d.save()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "bericht.txt"), ""))
+    QTimer.singleShot(50, report)
+    w.report_problem()
+    assert "Balken fehlte" in (tmp_path / "bericht.txt").read_text("utf-8")
+
+    w.store = ProjectStore.create("Sicher", "geheim123")
+    w.show_files()
+    assert "noch nie" in w.project_actions[2].toolTip()
+    shot(w, "42_seitenleiste")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "sicher"), ""))
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: seen.setdefault("saved", True))
+    w.back_up()
+    copy = tmp_path / "sicher.pseudosicherung"
+    assert copy.exists() and seen["saved"] and "Zuletzt gesichert" in w.project_actions[2].toolTip()
+    w.show_start()
+    shot(w, "43_start")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(copy), ""))
+    monkeypatch.setattr(ui, "choose", lambda *a: 0)
+
+    def password():
+        d = QApplication.activeModalWidget()
+        d.edit.setText("geheim123")
+        d.accept()
+    QTimer.singleShot(50, password)
+    w.load_backup()
+    assert w.store.project.name == "Sicher (2)" and ui.PAGES[w.stack.currentIndex()] == "files"
+    menu = w._build_profile_menu()
+    template = next(a for a in menu.actions() if a.text() == "Immobilien")
+    template.trigger()
+    assert w.store.project.address_mode == "code" and "Immobilien" in w.profile_button.text() + w.profile_button.accessibleName()

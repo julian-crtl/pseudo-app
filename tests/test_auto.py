@@ -161,6 +161,9 @@ class Slow(Stub):
 
     def fresh(self): ...
 
+    def ready(self):
+        return True
+
     def stop(self):
         self.gate.set()
 

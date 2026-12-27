@@ -87,6 +87,12 @@ Fälschlich geschwärzte Wörter gibt „Kein Name“ in der PDF-Ansicht überal
   „Ausprobieren“ zeigt an einer Datei, was gefunden würde, ohne etwas zu speichern; Falsches lässt sich abwählen, Fehlendes ergänzen.
   Bei weichen Angaben wie „Beruf“ kontrolliert das große Sprachmodell Satz für Satz nach und fragt bei Verdacht unter „Offene Punkte“.
   Gelernte Werte bleiben verschlüsselt im Projekt und kommen nie in ein Profil.
+- Eine Ampel auf der Ergebnisseite fasst zusammen, ob die Kopien weitergegeben werden können und was vorher zu prüfen ist.
+- „Projekt sichern“ speichert ein Projekt als verschlüsselte Datei, „Projekt laden“ auf der Startseite spielt sie wieder ein, auch auf
+  einem neuen Computer.
+- „Problem melden“ erstellt einen Bericht nur aus Zahlen, Einstellungen und Programmstellen. Er wird vor dem Speichern gezeigt und nie
+  verschickt.
+- Vorlagen für Immobilien, Arztpraxis und Finanzen stehen im Profilmenü. Die Anleitung ist in der App eingebaut.
 - „Das fehlt noch“ auf der Ergebnisseite: Namen, Firmen, Adressen oder eigene Angaben nachtragen, die stehen geblieben sind. Die Kopien
   werden dabei neu gespeichert.
 - Firmen bekommen Pseudonyme nach Gruppe („Stromanbieter_001“): nach eigenen Regeln, der Kategorie aus der Banksoftware oder

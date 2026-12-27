@@ -55,6 +55,11 @@ class Field:
             self.wrong.append(value)
 
     @property
+    def exact(self) -> bool:
+        """Immer am Aufbau zu erkennen: dafür braucht es kein Sprachmodell."""
+        return plain(self.name) in ("mail", "email", "mailadresse", "emailadresse", "emailadr")
+
+    @property
     def numeric(self) -> bool:
         """Enthält jeder Wert eine Ziffer?"""
         return all(re.search(r"\d", e) for e in self.samples) if self.samples else bool(_NUMBER_NAME.fullmatch(plain(self.name)))
@@ -230,7 +235,7 @@ def _find(text: str, fields: list[Field]) -> list[tuple[int, int, str]]:
         if built in exact:
             add(start, end, exact[built])
     for f in fields:
-        if plain(f.name) in ("mail", "email", "mailadresse", "emailadresse", "emailadr"):
+        if f.exact:
             for m in _MAIL.finditer(text):
                 add(*m.span(), f.kind)
     for f in fields:

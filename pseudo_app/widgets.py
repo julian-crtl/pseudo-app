@@ -9,8 +9,8 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
-    QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QSizePolicy, QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 from . import address, companies, custom, details, engine, history, pdf, profiles, theme
 from .profiles import Settings
@@ -69,6 +69,17 @@ def ask(parent, title: str, text: str, yes: str, no: str) -> bool:
     box.setDefaultButton(box.addButton(no, QMessageBox.ButtonRole.RejectRole))
     box.exec()
     return box.clickedButton() is ok
+
+
+def choose(parent, title: str, text: str, answers: list[str]) -> int | None:
+    """Mehrere Möglichkeiten zur Wahl. None = abgebrochen."""
+    box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=parent)
+    buttons = [box.addButton(a, QMessageBox.ButtonRole.ActionRole) for a in answers]
+    cancel = box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    return next((n for n, b in enumerate(buttons) if b is box.clickedButton()), None)
 
 
 def confirm(parent, title: str, text: str, details_: str, option: str = "") -> tuple[bool, bool]:
@@ -692,6 +703,70 @@ class RulesDialog(Dialog):
                     self.add(rule)
 
 
+class HelpDialog(Dialog):
+    """Anleitung: links die Themen, rechts der Text."""
+
+    def __init__(self, parent, topic: str = ""):
+        super().__init__(parent, "Anleitung", 880)
+        text = (theme.DATA / "anleitung.md").read_text("utf-8")
+        self.topics = {part.partition("\n")[0].strip(): part.partition("\n")[2].strip() for part in ("\n" + text).split("\n# ")[1:]}
+        self.list, self.view = QListWidget(), QTextBrowser()
+        self.list.setFixedWidth(230)
+        self.list.addItems(list(self.topics))
+        for r in range(self.list.count()):
+            self.list.item(r).setSizeHint(QSize(10, 38))
+        self.view.document().setDocumentMargin(16)
+        self.view.setOpenLinks(False)
+        self.view.setMinimumHeight(400)
+        self.list.currentTextChanged.connect(self._show)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        body.addWidget(self.list)
+        body.addWidget(self.view, 1)
+        self.box.addLayout(body, 1)
+        self.box.addLayout(row(None, button("Schließen", self.accept, True)))
+        self.list.setCurrentRow(list(self.topics).index(topic) if topic in self.topics else 0)
+
+    def _show(self, topic: str) -> None:
+        self.view.setMarkdown(f"## {topic}\n\n{self.topics[topic]}")
+        self.view.document().setDocumentMargin(16)
+
+
+class ReportDialog(Dialog):
+    """Fehlerbericht ansehen und speichern. `build(Beschreibung)` liefert den Text."""
+
+    def __init__(self, parent, build):
+        super().__init__(parent, "Problem melden", 760)
+        self.build = build
+        self.box.addWidget(label("Der Bericht enthält nur Zahlen und Einstellungen, keine Namen, Texte oder Dateinamen. Die App verschickt nichts: "
+                                 "Du speicherst die Datei und gibst sie selbst weiter.", "info"))
+        self.note = QPlainTextEdit(placeholderText="Was ist passiert? Bitte keine echten Namen oder Texte eintragen, zum Beispiel: „Ein Nachname in der Kopfzeile blieb stehen“.")
+        self.note.setFixedHeight(84)
+        self.view = QPlainTextEdit(readOnly=True)
+        self.view.setFont(theme.mono())
+        self.view.setMinimumHeight(200)
+        self.resize(760, 620)
+        self.note.textChanged.connect(self._show)
+        self.box.addWidget(self.note)
+        self.box.addWidget(label("Das steht im Bericht", "strong"))
+        self.box.addWidget(self.view, 1)
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Bericht speichern …", self.save, True)))
+        self._show()
+
+    def _show(self) -> None:
+        self.view.setPlainText(self.build(self.note.toPlainText()))
+
+    def save(self) -> None:
+        name, _ = QFileDialog.getSaveFileName(self, "Bericht speichern", "Pseudonymisierer-Bericht.txt", "Text (*.txt)")
+        if name:
+            try:
+                Path(name).write_text(self.view.toPlainText(), "utf-8")
+            except OSError as e:
+                QMessageBox.warning(self, "Bericht speichern", f"Der Bericht konnte nicht gespeichert werden: {e.strerror}")
+            else:
+                self.accept()
+
+
 class NameDialog(Dialog):
     def __init__(self, parent, title: str, hint: str):
         super().__init__(parent, title, 440)
@@ -850,7 +925,7 @@ class NamesDialog(Dialog):
 
     WARNING = ("In schon erstellten Kopien lassen sich diese Pseudonyme danach nicht mehr in die echten Namen zurückübersetzen. "
                "Das lässt sich nicht rückgängig machen.\n\nDie Originale und Kopien selbst bleiben unverändert. Kommt ein Name später "
-               "wieder vor, bekommt er eine neue Nummer.")
+               "wieder vor, bekommt er eine neue Nummer. In Projektsicherungen, die du selbst gespeichert hast, stehen die Namen weiterhin.")
 
     def remove_selected(self) -> None:
         ids = self.selected()

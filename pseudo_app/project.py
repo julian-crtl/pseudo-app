@@ -10,6 +10,7 @@ import secrets
 import shutil
 import sys
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -89,6 +90,7 @@ class Project:
     excluded: list[str] = field(default_factory=list)   # im Quellordner, aber bewusst entfernt
     retired: list[str] = field(default_factory=list)    # Ersatznamen entfernter Personen: nie neu vergeben, sonst träfen alte Kopien den Falschen
     floors: dict[str, int] = field(default_factory=dict)        # höchste Nummer entfernter Firmen und Angaben, aus demselben Grund
+    last_backup: str = ""           # ISO-Datum der letzten Projektsicherung
     revision: int = 2               # 2: Verwendungszweck wird durchsucht statt geleert
     keep_accounts: bool = False     # Rückfrage beantwortet: IBANs in Bankdateien bleiben stehen
 
@@ -311,6 +313,57 @@ class ProjectStore:
         if self.path.exists():      # letzte Fassung als Sicherheitskopie behalten
             shutil.copy2(self.path, self.path.with_suffix(".bak"))
         os.replace(tmp, self.path)
+
+
+# ---- Sicherung -----------------------------------------------------------
+BACKUP = ".pseudosicherung"
+
+
+def back_up(store: ProjectStore, target: Path) -> None:
+    """Das Projekt als eine verschlüsselte Datei sichern. Zum Laden braucht man dasselbe Passwort."""
+    before = store.project.last_backup
+    store.project.last_backup = date.today().isoformat()
+    tmp = target.with_name(target.name + ".teil")
+    try:
+        store.save()
+        shutil.copyfile(store.path, tmp)
+        if tmp.read_bytes() != store.path.read_bytes():
+            raise OSError("Die Sicherung ist unvollständig")
+        os.replace(tmp, target)
+    except OSError:
+        store.project.last_backup = before
+        raise
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def backup_name(path: Path) -> str:
+    """Projektname in einer Sicherung, ohne Passwort lesbar. ValueError, wenn es keine ist."""
+    try:
+        doc = json.loads(path.read_text("utf-8"))
+        name, _ = doc["head"]["name"], (doc["head"]["salt"], doc["nonce"], doc["data"])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ValueError("Das ist keine Projektsicherung.") from e
+    return str(name)
+
+
+def load_backup(path: Path, password: str, replace: bool) -> ProjectStore:
+    """Sicherung einspielen. `replace`: gleichnamiges Projekt ersetzen (bleibt als .bak liegen), sonst als weiteres Projekt anlegen."""
+    store = ProjectStore.open(path, password)
+    known = {name.casefold(): p for name, p in list_projects()}
+    name, n = store.project.name, 2
+    if name.casefold() in known and replace:
+        store.path = known[name.casefold()]
+    else:
+        while name.casefold() in known:
+            name, n = f"{store.project.name} ({n})", n + 1
+        store.project.name, store._head = name, {**store._head, "name": name}
+        safe, n = re.sub(r"[^\w\- ()]", "_", name).strip() or "Projekt", 2
+        store.path = data_dir() / f"{safe}.pseudo"
+        while store.path.exists():
+            store.path, n = data_dir() / f"{safe} ({n}).pseudo", n + 1
+    store.save()
+    return store
 
 
 def list_projects() -> list[tuple[str, Path]]:
