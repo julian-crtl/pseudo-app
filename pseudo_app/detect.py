@@ -9,7 +9,7 @@ from rapidfuzz.distance import Levenshtein
 
 from . import medicine, ner
 from .blocks import Block
-from .companies import like_person
+from .companies import keyword_group, like_person, listed_group
 from .lexicon import AFTER_TITLE_NOT_NAME, ALSO_SURNAMES, NOT_IN_NAMES, ROLE_WORDS, SURNAMES, first_name_gender
 from .names import (PhraseIndex, WORD, _PARTICLES, fold, is_placeholder, parse_name, split_people,
                     strip_titles)
@@ -74,6 +74,21 @@ class Suggestion:
     chosen: bool = False            # vom Nutzer entschieden: gilt auch für spätere Dateien
     strong: bool = False            # bekannter Vorname und Sprachmodell stimmen überein: wird immer ersetzt
     score: float = 0.0              # höchste Einschätzung des kleinen Sprachmodells
+    passage: str = ""               # eine Fundstelle mit mehr Text darum herum
+    meaning: str = ""               # was das große Sprachmodell darin sieht, siehe assist.py
+
+
+@dataclass
+class FirmHit:
+    """Mögliche Firma im Fließtext."""
+    block: Block
+    start: int
+    end: int
+    score: float = 1.0
+
+    @property
+    def raw(self) -> str:
+        return re.sub(r"\s+", " ", self.block.text[self.start:self.end])
 
 
 @lru_cache(maxsize=1)
@@ -165,6 +180,8 @@ def _good_name(text: str) -> bool:
 _JOINED = re.compile(r"\s+(?:und|u\.|&|\+|sowie)\s+|\s*/\s*|(?<=[^\W\d_]{2})(?<!\bdr)(?<!\bmed)(?<!\bprof)(?<!\bdipl)(?<!\bst)\.\s+", re.I)
 _SIGNED = re.compile(r"(?:gez\.\s*)?(?:i\.\s?[AV]\.\s*|ppa\.\s*)", re.I)
 _PERSON, _DOUBT = 0.5, 0.1
+# Hier steht fast immer ein Mensch: "Laut Umberath nimmt er …", "Rücksprache mit Ohlendiek"
+_SPOKE = re.compile(r"\b(?:laut|lt\.|(?:rücksprache|telefonat|gespräch|absprache|besprechung) mit|anruf von)\s+$", re.I)
 _MAIDEN = re.compile(rf"\b[A-ZÄÖÜ][\w-]+,?\s+\(?(?P<how>geb\.|geborene[rn]?)\s+(?P<name>(?:{_PART}\s+)*{_CAP})")
 _ARTICLE = re.compile(r"\b(?:d(?:er|ie|as|en|em|es)|(?:k?ein|dies|jed)(?:e[rnms]?)?|vom|zu[mr]|beim|ins?|am)\s+(?P<noun>[^\W\d_]{3,})(?![\w-])", re.I)
 
@@ -383,11 +400,67 @@ def detect(blocks: list[Block], known: PhraseIndex, extra: tuple[str, ...] = ())
     return hits
 
 
-def context(hit: Hit) -> str:
+def context(hit: Hit | FirmHit, size: int = CONTEXT) -> str:
     text = hit.block.text
-    left, right = text[max(0, hit.start - CONTEXT):hit.start], text[hit.end:hit.end + CONTEXT]
-    return re.sub(r"\s+", " ", ("…" if hit.start > CONTEXT else "") + left + "»" + text[hit.start:hit.end]
-                  + "«" + right + ("…" if hit.end + CONTEXT < len(text) else "")).strip()
+    left, right = text[max(0, hit.start - size):hit.start], text[hit.end:hit.end + size]
+    return re.sub(r"\s+", " ", ("…" if hit.start > size else "") + left + "»" + text[hit.start:hit.end]
+                  + "«" + right + ("…" if hit.end + size < len(text) else "")).strip()
+
+
+_FORM = r"(?:g?GmbH(?:\s*&\s*Co\.?\s*KG(?:aA)?)?|mbH|AG|KG(?:aA)?|OHG|GbR|UG|SE|eG|e\.\s?K\.|e\.\s?V\.|e\.\s?G\.|PartG(?:\s?mbB)?)"
+# "Krautwald Metallbau GmbH", falls das Sprachmodell den Namen übersieht
+_WITH_FORM = re.compile(rf"(?<![\w-])[A-ZÄÖÜ0-9][\w.'’-]*(?:[ \u00a0](?:&|\+|und|für|[A-ZÄÖÜ0-9][\w.'’-]*)){{0,5}}[ \u00a0]{_FORM}(?!\w)")
+# "Tierklinik Wesenbach", "Rosen-Apotheke": geprüft wird das nur mit großem Sprachmodell
+_PLACE = (r"(?:klinik|klinikum|krankenhaus|hospital|praxis|apotheke|haus|kanzlei|hausverwaltung|heim|stift|residenz|pflegedienst|sozialstation|kita|"
+          r"kindergarten|schule|gymnasium|verein|bäckerei|metzgerei|schreinerei|tischlerei|zimmerei|schlosserei|gärtnerei|druckerei|brauerei|spedition|"
+          r"studio|werkstatt|immobilien|gartenbau|holzbau|metallbau|werke|bank|sparkasse|reisebüro|fahrschule|ingenieurbüro|architekturbüro|steuerbüro)")
+_PLACE_WORD = re.compile(rf"(?:[A-ZÄÖÜ][^\W\d_]*)?{_PLACE}", re.I)
+_NO_PLACE = re.compile(r"(?:wohn|einfamilien|mehrfamilien|reihen|ferien|garten|gewächs|treppen|bauern|fach|kranken|gast|eltern|rat)haus|haus|heim", re.I)
+_WITH_KIND = re.compile(rf"(?<![\w-])(?P<kind>(?=[A-ZÄÖÜ])(?i:[^\W\d_]*{_PLACE}))[ \u00a0](?!{_FORM}(?!\w))[A-ZÄÖÜ][^\W\d_]{{2,}}(?![\w-])"
+                        rf"|(?<![\w-])[A-ZÄÖÜ][\w-]*-(?P<end>[A-ZÄÖÜ][^\W\d_]+)(?![\w-])")
+_FORM_AFTER = re.compile(rf",?\s*{_FORM}(?!\w)")
+_BEFORE_FIRM = {"firma", "fa", "firmen", "der", "die", "das", "dem", "den", "des", "bei", "beim", "an", "für", "von", "vom", "durch", "zwischen", "und", "mit",
+                "ein", "eine", "einer", "einem", "im", "in", "auf", "über", "arbeitgeber", "arbeitgeberin", "hersteller", "lieferant", "händler"}
+
+
+def _place(word: str) -> bool:
+    return bool(_PLACE_WORD.fullmatch(word)) and (not _NO_PLACE.fullmatch(word) or word.lower() == "krankenhaus")
+
+
+def firm_hits(blocks: list[Block]) -> list[FirmHit]:
+    """Was in Briefen und Verträgen eine Firma sein könnte. Ob es eine ist, entscheidet assist.firms()."""
+    out = []
+    second = ner.cached([b.text for b in blocks], 0.05) if ner.available() else [[] for _ in blocks]
+    for block, entities in zip(blocks, second):
+        if block.kind in NAME_KINDS:
+            continue
+        text, spans = block.text, []
+        found = [(e.start, e.end, e.company) for e in entities if not e.is_person and e.company >= _PERSON]
+        found += [(*m.span(), 1.0) for m in _WITH_FORM.finditer(text)]
+        found += [(*m.span(), 0.0) for m in _WITH_KIND.finditer(text) if _place(m.group("kind") or m.group("end"))
+                  and not any(a < m.end() and m.start() < b for a, b, _ in found)]
+        for start, end, score in found:
+            if (m := re.search(r"([^\W\d_][\w-]+)[ \u00a0]+$", text[:start])) and m.group(1)[0].isupper() \
+                    and m.group(1).lower() not in _BEFORE_FIRM | ROLE_WORDS and _place(m.group(1)):
+                start = m.start()                           # "Hausverwaltung" vor "Lindner"
+            if m := re.match(r".*\bNr\.?[ \u00a0]+\S+[ \u00a0]+", text[start:end]):
+                start += m.end()                            # "Kaufvertrag Nr. K-209 Küchenstudio Brandl e.K."
+            while (m := re.match(r"([\w.]+?)\.?[ \u00a0]+(?=\S)", text[start:end])) and m.group(1).lower() in _BEFORE_FIRM | ROLE_WORDS:
+                start += m.end()
+            while (m := re.compile(r"[ \u00a0]([A-ZÄÖÜ][^\W\d_]{3,})(?![\w-])").match(text, end)) and score == 0 and _place(m.group(1)):
+                end = m.end()                               # "Hausverwaltung Grothe Immobilien"
+            if m := _FORM_AFTER.match(text, end):
+                end = m.end()
+            while end > start and not (text[end - 1].isalnum() or text[end - 1] == "."):
+                end -= 1
+            name = text[start:end]
+            if len(name) < 2 or not any(c.isupper() for c in name) or name.lower() in ROLE_WORDS | _BEFORE_FIRM or re.fullmatch(_FORM, name):
+                continue
+            spans.append((start, end, score))
+        for start, end, score in sorted(spans, key=lambda s: s[0] - s[1]):      # das längste zählt
+            if not any(h.block is block and h.start < end and start < h.end for h in out):
+                out.append(FirmHit(block, start, end, score))
+    return out
 
 
 def suggestions(hits: list[Hit], ignored: set[str]) -> list[Suggestion]:
@@ -399,7 +472,9 @@ def suggestions(hits: list[Hit], ignored: set[str]) -> list[Suggestion]:
         item.count += 1
         item.accepted = item.accepted or hit.likely
         item.score = max(item.score, hit.score)
-        item.strong = item.strong or hit.score >= _PERSON and like_person(hit.raw)
+        item.passage = item.passage or context(hit, 160)
+        item.strong = item.strong or hit.score >= _PERSON and like_person(hit.raw) \
+            or hit.score >= 0.9 and hit.likely and bool(_SPOKE.search(hit.block.text[:hit.start])) and not (listed_group(hit.raw) or keyword_group(hit.raw))
         if len(item.contexts) < 3:
             item.contexts.append(context(hit))
     return sorted(found.values(), key=lambda s: -s.count)

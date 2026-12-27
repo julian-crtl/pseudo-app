@@ -19,19 +19,23 @@ class Stub:
 
     def __init__(self, answers=None, header=False):
         self.answers, self.header, self.seen = answers or {}, header, []
+        self.again = {}                                     # Antworten auf die Nachfrage bei Widerspruch
 
     def available(self):
         return True
 
     def ask(self, system, user, schema, tokens=400):
         self.seen.append(user)
+        if "art" in schema["properties"]:
+            return next(({"grund": "", "art": v} for k, v in self.again.items() if f"»{k}«" in user), {"grund": "", "art": "sache"})
         out = {}
         for key, form in schema["properties"].items():
             if key == "kopf":
                 out[key] = self.header
                 continue
             line = next(x for x in user.splitlines() if x.startswith(f"{key} ") or x.startswith(f"{key}:"))
-            out[key] = next((v for k, v in self.answers.items() if k in line), form["enum"][-1])
+            found = next((v for k, v in self.answers.items() if k in line), form["enum"][-1])
+            out[key] = found if isinstance(found, str) else next((v for v in found if v in form["enum"]), form["enum"][-1])
         return out
 
 
@@ -131,6 +135,26 @@ def test_real_names_are_not_dropped_by_the_large_model(stub):
              Suggestion("Niebüll", 1, ["»Niebüll«, 20. Februar"], score=0.99), Suggestion("Anna Lund", 1, ["»Anna Lund«"], score=0.9, strong=True)]
     assist.settle(items)
     assert [s.accepted for s in items] == [True, False, False, True]
+
+
+def test_contradiction_is_asked_again(stub):
+    """Seltene Namen hält das große Modell für Marken; das kleine ist sich sicher: einzeln nachfragen."""
+    s = stub({"Quendrim": "marke", "Peyronie": "fachbegriff", "Lindhorst": "marke", "Olumiant": "marke"})
+    s.again = {"Quendrim": "mensch", "Lindhorst": "firma"}
+    items = [Suggestion(n, 1, [f"kam »{n}« zur"], score=p, passage=f"Gestern kam »{n}« zur Praxis.")
+             for n, p in (("Quendrim", 1.0), ("Peyronie", 1.0), ("Lindhorst", 0.9), ("Olumiant", 0.2))]
+    assist.settle(items)
+    assert [i.accepted for i in items] == [True, False, False, False] and items[2].meaning == "firma"
+    assert len(s.seen) == 4 and s.seen[1] == "Gestern kam »Quendrim« zur Praxis."
+
+
+def test_no_answer_means_replace(stub, monkeypatch):
+    s = stub({"Quendrim": "marke"})
+    ask = s.ask
+    s.ask = lambda system, user, schema, tokens=400: None if "art" in schema["properties"] else ask(system, user, schema, tokens)
+    item = Suggestion("Quendrim", 1, ["»Quendrim« rief an"], score=1.0)
+    assist.settle([item])
+    assert item.accepted
 
 
 def test_group_from_model_is_used(tmp_path, stub):

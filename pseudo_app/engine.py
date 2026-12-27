@@ -22,7 +22,7 @@ from .resolver import Mentions, NameRef, Resolver
 from .tables import COMPANY, NONE, SWAPPED, TABLE_SUFFIXES, TEXT, Table, classify_header, normalize_header
 
 if TYPE_CHECKING:                       # das Sprachmodell wird erst bei Bedarf geladen
-    from .detect import Hit, Suggestion
+    from .detect import FirmHit, Hit, Suggestion
 
 SUFFIXES = TABLE_SUFFIXES | {".docx", ".doc", ".pdf"}
 
@@ -233,6 +233,9 @@ class Scan:
         self.extra: list[str] = list(before.extra) if before else []
         self.company_cells: list[CompanyCell] = []
         self.firms = companies.CompanyBook(project)         # Firmen und eigene Regeln
+        self.firm_hits: list[tuple[SourceFile, FirmHit]] = []           # mögliche Firmen in Briefen und Verträgen
+        self.firm_votes: dict[str, bool] = dict(before.firm_votes) if before else {}         # Urteil des großen Sprachmodells
+        self.firm_spans: dict[tuple[int, str, int], list[tuple[int, int, str]]] = {}        # (Datei, Block) -> Firmenschlüssel
         self.book = address.Book(project, address.KEEP)     # Adressen, füllt resolver()
         self.details = details.DetailBook(project)          # Geburtsdaten, Telefon-, Versichertennummern
         self._looks = self._judge_names()
@@ -367,15 +370,19 @@ class Scan:
             if name.first_tokens:
                 known.add_name(name, display)
         decided = {parse_name(s.raw).key: s for s in self.suggestions}
-        self.hits, terms = [], {}
+        self.hits, self.firm_hits, terms = [], [], {}
+        # Laut Regel ein Mensch und keine Firma
+        extra = tuple(self.extra) + tuple(r.text for r in self.project.rules if r.action == "person" and r.text.strip())
         for file in self.documents:
             self._status(f"{file.path.name} wird durchsucht …")
             blocks = file.blocks if file.blocks is not None else [b.block for b in file.cell_blocks]
-            for hit in detect.detect(blocks, known, tuple(self.extra)):
+            for hit in detect.detect(blocks, known, extra):
                 if hit.term:
                     terms[hit.raw] = None
                 elif not Project.is_code(hit.raw):
                     self.hits.append((file, hit))
+            if file.blocks is not None and self._firms_wanted:
+                self.firm_hits += [(file, h) for h in detect.firm_hits(blocks) if not self._is_code(h.raw)]
         self.terms = sorted(terms, key=str.casefold)
         # Was in einer Datei sicher ist, ist es auch in den anderen.
         sure = {h.key for _, h in self.hits if h.sure}
@@ -384,7 +391,74 @@ class Scan:
         self.suggestions = detect.suggestions([h for _, h in self.hits], set(self.project.ignored))
         for item in self.suggestions:
             if old := decided.get(parse_name(item.raw).key):
-                item.accepted, item.settled, item.chosen = old.accepted, old.settled, old.chosen
+                item.accepted, item.settled, item.chosen, item.meaning = old.accepted, old.settled, old.chosen, old.meaning
+        self._add_doubtful_firms()
+
+    @property
+    def _firms_wanted(self) -> bool:
+        return self.project.company_mode not in (companies.KEEP, companies.AS_PERSON)
+
+    def _is_code(self, text: str) -> bool:
+        return any(self.project.is_code(w) for w in re.findall(r"[\w-]+", text))
+
+    def _add_doubtful_firms(self) -> None:
+        """Vermeintliche Namen, die das große Sprachmodell für eine Firma oder Marke hält: "Firma Lindhorst"."""
+        from .detect import FirmHit
+        keys = {parse_name(s.raw).key for s in self.suggestions if not s.accepted and not s.chosen and s.meaning in ("marke", "firma")}
+        for file, hit in self.hits if self._firms_wanted else ():
+            if file.blocks is not None and not hit.sure and hit.key in keys and not any(
+                    h.block is hit.block and h.start < hit.end and hit.start < h.end for _, h in self.firm_hits):
+                self.firm_hits.append((file, FirmHit(hit.block, hit.start, hit.end, 0.0)))
+
+    def is_firm(self, hit: FirmHit) -> bool:
+        if rule := self.firms.rule_for(hit.raw):
+            return rule.action == "group"
+        if companies.surely_named(hit.raw) or companies.company_key(hit.raw) in self.firms.entries:
+            return True
+        if "Pharmafirma" in (self.groups.get(hit.raw), companies.listed_group(hit.raw, whole=True)):         # "Ramipril von Hexal"
+            return False
+        if companies.serves_people(hit.raw):
+            return True
+        vote = self.firm_votes.get(hit.raw)
+        return vote if vote is not None else hit.score >= 0.9 and companies.probably_named(hit.raw)
+
+    def _chosen_firms(self, accepted: set[str]) -> list[tuple[SourceFile, FirmHit]]:
+        """Firmen, die ersetzt werden, nachdem feststeht, wer ein Mensch ist."""
+        people: dict[int, list[Hit]] = {}
+        for _, hit in self.hits:
+            if hit.sure or hit.key in accepted:
+                people.setdefault(id(hit.block), []).append(hit)
+        # Der Name eines Menschen geht vor: "Küchenleiter Gernot Haug"
+        return [(f, h) for f, h in self.firm_hits if self.is_firm(h) and not any(
+            p.start <= h.start and h.end <= p.end or not h.score and (h.start < p.start < h.end < p.end or p.start < h.start < p.end)
+            for p in people.get(id(h.block), ()))]
+
+    def _find_firms(self, chosen: list[tuple[SourceFile, FirmHit]]) -> None:
+        """Firmen in Briefen und Verträgen ins Projekt aufnehmen und ihre Stellen merken."""
+        keys = {companies.company_key(h.raw) for _, h in chosen}
+        full = {k: self.firms.full_key(k, keys) for k in keys}
+        names = {companies.company_key(h.raw): h.raw for _, h in reversed(chosen)}
+        self.firm_spans = {}
+        for file, hit in chosen:
+            key = full[companies.company_key(hit.raw)]
+            self.firms.learn(names.get(key) or self.firms.entries[key].name, "", self.groups.get(names.get(key, ""), ""))
+            self.firm_spans.setdefault((id(file), hit.block.part, hit.block.index), []).append((hit.start, hit.end, key))
+
+    def firms_left(self) -> list[str]:
+        """Mögliche Firmen in Texten, die stehen bleiben: Marken, Behörden, gewöhnliche Wörter."""
+        return sorted({h.raw for _, h in self.firm_hits if not self.is_firm(h)}, key=str.casefold)
+
+    def firms_in_text(self) -> list[str]:
+        """Ersetzte Firmen aus Briefen und Verträgen, wie sie im Text stehen."""
+        keys = {k for spans in self.firm_spans.values() for _, _, k in spans} - self.firms.skipped
+        return [f"{self.firms.entries[k].name} = {self.firms.render(k, self.firms.text_mode)}" for k in sorted(keys)]
+
+    def document_firms(self, file: SourceFile, block) -> list[Span]:
+        """Ersetzungen für Firmen in einem Absatz."""
+        mode = self.firms.text_mode
+        own = [(s, e, self.firms.render(key, mode)) for s, e, key in self.firm_spans.get((id(file), block.part, block.index), ())
+               if key not in self.firms.skipped]
+        return _merge(own, self.firms.name_spans(block.text, mode))
 
     def add_name(self, name: str) -> int:
         """Vom Nutzer ergänzter Name. Liefert die Zahl der Fundstellen."""
@@ -401,8 +475,20 @@ class Scan:
             if cell.mode == companies.GROUPS and companies.company_key(cell.name) not in book.entries \
                     and cell.name not in self.groups and book.group_for(cell.name, cell.category) == companies.OTHER:
                 names[cell.name] += 1
-        self.groups |= assist.groups([n for n, _ in names.most_common()], status)
         assist.settle(self.suggestions, status)
+        self._add_doubtful_firms()
+        from .detect import context
+        places: dict[str, list[str]] = {}
+        for _, hit in self.firm_hits:
+            if hit.raw not in self.firm_votes and not self.firms.rule_for(hit.raw) and not companies.surely_named(hit.raw) \
+                    and not companies.serves_people(hit.raw) and companies.company_key(hit.raw) not in book.entries:
+                places.setdefault(hit.raw, []).append(context(hit, 70))
+        self.firm_votes |= assist.firms(places, status)
+        for _, hit in self.firm_hits:
+            if self.is_firm(hit) and companies.company_key(hit.raw) not in book.entries and hit.raw not in self.groups \
+                    and book.group_for(hit.raw) == companies.OTHER:
+                names[hit.raw] += 1
+        self.groups |= assist.groups([n for n, _ in names.most_common()], status)
 
     def resolver(self, assume: bool = False) -> Resolver:
         """Schließt die Suche ab: angenommene Funde werden zu Namensangaben."""
@@ -411,9 +497,15 @@ class Scan:
         mentions.refs = dict(self.mentions.refs)
         for ref, count in self._table_counts:       # evtl. zweiter Durchlauf nach "Zurück"
             ref.pid, ref.count = None, count
+        firm_places: dict[int, list[FirmHit]] = {}
+        chosen_firms = self._chosen_firms(accepted)         # nur was hier steht, darf einen Namen verdrängen
+        for _, h in chosen_firms:
+            firm_places.setdefault(id(h.block), []).append(h)
         for file, hit in self.hits:
             hit.ref = None
-            if hit.sure or hit.key in accepted:
+            inside = any(h.start <= hit.start and hit.end <= h.end and h.end - h.start > hit.end - hit.start
+                         for h in firm_places.get(id(hit.block), ()))       # "Vogel" in "Vogel Immobilien"
+            if not inside and (hit.sure or hit.key in accepted):
                 from .detect import context
                 hit.ref = mentions.add(hit.raw, str(file.relative), prose=True, gender=hit.gender,
                                        context=context(hit))
@@ -433,6 +525,7 @@ class Scan:
         for cell in self.company_cells:
             if cell.mode == companies.GROUPS:
                 self.firms.learn(cell.name, cell.category, self.groups.get(cell.name, ""))
+        self._find_firms(chosen_firms)
         if project.address_mode != address.KEEP or self.details.on or self.firms.rules_on:
             self._learn_other()
         return resolver
@@ -691,6 +784,17 @@ def _merge(first: list[Span], second: list[Span]) -> list[Span]:
     return first + [s for s in second if not any(s[0] < e and b < s[1] for b, e, _ in first)]
 
 
+def _outside(span: Span, fixed: list[Span]) -> list[Span]:
+    """Ragt ein Name über eine andere Ersetzung hinaus, wird der Rest trotzdem ersetzt."""
+    start, end, new = span
+    for b, e, _ in fixed:
+        if b <= start < e < end:
+            start = e
+        elif start < b < end <= e:
+            end = b
+    return [(start, end, new)]
+
+
 def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: None) -> list[FileResult]:
     """`project` ist das fertig zugeordnete (und schon gespeicherte) Projekt."""
     index = project.real_index()
@@ -705,7 +809,7 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
 
     def all_spans(text: str) -> list[Span]:
         fixed = _merge(firms.rule_spans(text), _merge(more.spans(text), book.spans(text)))
-        return _merge(_merge(fixed, firms.name_spans(text, companies.GROUPS)), index.spans(text, render))
+        return _merge(_merge(fixed, firms.name_spans(text, firms.text_mode)), index.spans(text, render))
 
     def text_fn(text: str) -> str:
         spans = all_spans(text)
@@ -859,7 +963,9 @@ def _document_spans(file: SourceFile, found: list[Hit], project: Project, index,
                 if not any(s[0] < e and b < s[1] for b, e, _ in own)]
         place = (block.part, block.index)
         fixed = _merge(scan.firms.rule_spans(block.text), _merge(more_spans.get(place, []), addresses.get(place, [])))
-        both = _merge(_merge(fixed, scan.firms.name_spans(block.text, companies.GROUPS)), own + more)
+        fixed = _merge(fixed, [f for f in scan.document_firms(file, block) if not any(
+            b <= f[0] and f[1] <= e and e - b > f[1] - f[0] for b, e, _ in own)])            # "Holtkötter" in "Bernd Holtkötter"
+        both = _merge(fixed, [s for span in own for s in _outside(span, fixed)] + more)
         if both:
             spans[(block.part, block.index)] = both
     return spans
@@ -899,7 +1005,7 @@ def check(texts, relative: Path, project: Project, persons: set[int],
             leaks[f"{where}: „{text[start:end]}“"] = None
         if scan is not None:
             for found in [f"Adresse „{a}“" for a in scan.book.remaining(text)] + scan.details.remaining(text) \
-                    + [f"Firma „{text[s:e]}“" for s, e, _ in scan.firms.name_spans(text, companies.GROUPS)] \
+                    + [f"Firma „{text[s:e]}“" for s, e, _ in scan.firms.name_spans(text, scan.firms.text_mode)] \
                     + [f"Text „{text[s:e]}“" for s, e, _ in scan.firms.rule_spans(text)]:
                 hints[f"{where}: {found} kommt noch vor."] = None
         rest = fakes.replace(text, lambda _: "")

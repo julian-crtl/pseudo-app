@@ -41,6 +41,11 @@ Fälschlich geschwärzte Wörter gibt „Kein Name“ in der PDF-Ansicht überal
   Sprachmodell Qwen3.5 9B; es ordnet auch unbekannte Firmen einer Branche zu. Zweifelhafte Funde beurteilt es im Satz: Rollen,
   Marken, Orte und Fachwörter („Käufer“, „Grundbuchstand“) bleiben stehen und werden auf der Ergebnisseite genannt. Es läuft nur auf
   diesem Computer (`llama-server`, erreichbar nur für die App selbst) und wird nach jedem Durchlauf beendet.
+- Widersprechen sich die Modelle bei einem seltenen Namen, fragt die App das große noch einmal einzeln mit dem ganzen Satz.
+- Firmen, Praxen, Kliniken und Vereine werden auch in Word und PDF ersetzt („Krautwald Metallbau GmbH“ → „Handwerker_001“). Marken von
+  Geräten und Medikamenten sowie Behörden und Gerichte bleiben stehen; die Ergebnisseite nennt sie. Ohne großes Sprachmodell werden nur
+  eindeutige Firmennamen ersetzt. Unter „Optionen“ lässt sich das mit „Stehen lassen“ abschalten.
+- Umschreibungen wie „der Bürgermeister von …“ erkennt die App nicht.
 - Kurzformen wie „M. Müller“ ordnet die App selbst zu, wenn nur eine Person passt. Bei ähnlichen Schreibweisen (Meier/Meyer), einem
   weiteren Vornamen oder abweichendem Geburtsdatum fragt sie.
 - In PDFs werden Namen geschwärzt und das Pseudonym auf den Balken geschrieben. Text und Bildpunkte darunter

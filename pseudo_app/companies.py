@@ -25,6 +25,9 @@ _FIRM_WORDS = re.compile(r"(?<!\w)(?:&|\+|u(?:nd|\.)?)\s*(?:Partner|S[oö]e?hne|
                          r"(?<!\w)(?:Deutschland|Germany|International|Service|Services|Group|Gruppe|Holding|Vertrieb|Handel|Shop|Store|Online|Filiale|"
                          r"Niederlassung|Center|Zentrum|Studio|Station|Verlag|Institut|Akademie)(?!\w)|\.(?:de|com|net|eu|at|ch)(?!\w)", re.I)
 
+_SURE_FIRM = re.compile(r"(?<!\w)(?:g?GmbH|mbH|AG|KG(?:aA)?|OHG|GbR|UG|eG|e\.\s?K\.|e\.\s?V\.|e\.\s?G\.|PartG|Ltd\.?|Inc\.?|"
+                        r"(?:&|\+|und|u\.)\s*(?:Partner|S[oö]e?hne|Sohn|Co\.?|Kollegen|T[oö]e?chter))(?!\w)")
+
 # Gruppe: Wortanfänge | ganze Wörter (kurze oder mehrdeutige Marken). Die Reihenfolge entscheidet.
 _KEYWORDS = {
     "Tierarzt": ("tierarzt tieraerzt tierklinik", ""),
@@ -91,6 +94,10 @@ _KEYWORDS = {
 _STEMS = [(stem, group) for group, (stems, _) in _KEYWORDS.items() for stem in stems.split()]
 _WHOLE = {word: group for group, (_, whole) in _KEYWORDS.items() for word in whole.split()}
 GROUP_NAMES = (*_KEYWORDS, "Kaufhaus", "Pharmafirma", OTHER)
+_SERVICES = {"Bank", "Versicherung", "Krankenkasse", "Stromanbieter", "Gasanbieter", "Telekommunikation"}
+_OWN_SERVICE = re.compile(r"(?!(?:Private|Gesetzliche|Allgemeine|Andere|Neue|Ihre|Unsere|Zuständige)\b)(?:[A-ZÄÖÜ][\w-]+ )+(?:Krankenkasse|Sparkasse|Volksbank|Raiffeisenbank|Bank|Versicherung)"
+                          r"|(?:Kreiss|S)parkasse(?: [A-ZÄÖÜ][\w-]+)+|(?:Volks|Raiffeisen)bank(?: [A-ZÄÖÜ][\w-]+)+")
+_COMMON = {"bank", "versicherung", "versicherungen", "strom", "gas", "blau", "energie", "sparkasse", "krankenkasse"}
 _FIRST_WORD_ONLY = {"stadt", "gemeinde", "markt", "kreis", "gas", "blau", "hit", "star", "expert", "strom", "bau"}      # "Stadt Freiburg", nicht "Anna Stadt"
 _NO_CATEGORY = {"", "sonstiges", "ohnekategorie", "keinekategorie", "unkategorisiert", "nichtzugeordnet", "diverses"}
 # Diese Vorsilben benutzt die App schon für anderes
@@ -195,6 +202,24 @@ def is_company(name: str, person: float | None = None, company: float | None = N
     return company >= person or person < (0.5 if known else 0.9)
 
 
+def surely_named(name: str) -> bool:
+    """Rechtsform oder "& Söhne": ohne Zweifel der Name einer Firma."""
+    m = _SURE_FIRM.search(name)
+    return bool(m and re.search(r"\w{2}", name[:m.start()]))
+
+
+def probably_named(name: str) -> bool:
+    """Für den Fließtext, wenn kein großes Sprachmodell da ist: "Möbel Strunkhorst", aber nicht "Apotheke"."""
+    return len(WORD.findall(name)) > 1 and keyword_group(name) is not None and not re.search(r"\bfür\b", name)
+
+
+def serves_people(name: str) -> bool:
+    """Bekannte Bank, Versicherung oder Ähnliches: keine Marke eines Geräts, sondern jemandes Vertragspartner."""
+    if _OWN_SERVICE.fullmatch(name):                    # "Techniker Krankenkasse", "Sparkasse Lindental"
+        return True
+    return fold(name) not in _COMMON and (listed_group(name, whole=True) in _SERVICES or _WHOLE.get(fold(name)) in _SERVICES)
+
+
 def matches(rule: Rule, name: str) -> bool:
     if rule.action == "person":                     # "Falk" ist ein Mensch, "Falkensteiner GmbH" deshalb noch nicht
         return bool(rule.text.strip()) and company_key(rule.text) == company_key(name)
@@ -219,6 +244,18 @@ class CompanyBook:
         self.entries = {c.key: c for c in self.project.companies}
         self._patterns = [_remove_pattern(r.text) for r in self.project.rules if r.action == "remove" and r.text.strip()]
         self._index: PhraseIndex | None = None
+
+    @property
+    def text_mode(self) -> str:
+        """Wie Firmen im Fließtext ersetzt werden."""
+        return BLACK if self.project.company_mode == BLACK else GROUPS
+
+    def full_key(self, key: str, others: set[str]) -> str:
+        """Kurzform einer Firma: "Krautwald" -> "krautwald metallbau", wenn nur eine so beginnt."""
+        if key in self.entries or " " in key:
+            return key
+        longer = {k for k in {*self.entries, *others} if key in k.split() and k != key}
+        return longer.pop() if len(longer) == 1 else key
 
     @property
     def rules_on(self) -> bool:

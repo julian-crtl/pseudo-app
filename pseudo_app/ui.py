@@ -1590,7 +1590,7 @@ class MainWindow(QMainWindow):
         for r, key in enumerate(sorted(firms.counts, key=lambda k: (firms.entries[k].group.casefold(), firms.entries[k].number)), start):
             entry = firms.entries[key]
             self.review.setItem(r, 0, check_item(key not in firms.skipped, f"firma:{key}"))
-            for c, text in ((1, entry.name), (3, entry.code)):
+            for c, text in ((1, entry.name), (3, entry.code if firms.text_mode != companies.BLACK else "geschwärzt")):
                 item = QTableWidgetItem(text)
                 item.setToolTip(text)
                 if c == 3:
@@ -1615,7 +1615,7 @@ class MainWindow(QMainWindow):
             entry = firms.move(key, box.currentText())
             for r in range(self.review.rowCount()):
                 if self.review.item(r, 0).data(Qt.ItemDataRole.UserRole) == f"firma:{key}":
-                    self.review.item(r, 3).setText(entry.code)
+                    self.review.item(r, 3).setText(entry.code if firms.text_mode != companies.BLACK else "geschwärzt")
         box.setCurrentText(firms.entries[key].group)
 
     def _unchecked(self) -> set[int]:
@@ -1917,9 +1917,12 @@ class MainWindow(QMainWindow):
                 if stays:
                     out.append(("", "Nicht nach Namen durchsucht: " + ", ".join(stays)))
         doubt = [s.raw for s in self.scan.suggestions if s.accepted]
-        left = [s.raw for s in self.scan.suggestions if not s.accepted]
+        names = " | ".join(self.scan.firms_in_text()).casefold()
+        rest = self.scan.firms_left()
+        left = [s.raw for s in self.scan.suggestions if not s.accepted and s.raw.casefold() not in names and s.raw not in rest]
         short = [f"{raw} = {person.display}" for raw, person in self.resolver.assumed.items()]
-        for title, items in (("Im Zweifel ersetzt", doubt), ("Bleibt stehen, vermutlich kein Name", left), ("Kurzformen zugeordnet", short)):
+        for title, items in (("Im Zweifel ersetzt", doubt), ("Firmen in Texten", self.scan.firms_in_text()), ("Bleibt stehen, vermutlich kein Name", left),
+                             ("Bleibt stehen, vermutlich Marke, Behörde oder gewöhnliches Wort", rest), ("Kurzformen zugeordnet", short)):
             if items:
                 out.append((title, ", ".join(items[:40]) + (f" und {len(items) - 40} weitere" if len(items) > 40 else "")))
         return out

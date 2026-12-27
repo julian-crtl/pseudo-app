@@ -38,6 +38,21 @@ ort: Stadt, Straße, Gegend
 fachbegriff: Fachwort aus Recht, Medizin oder Technik, auch nach Personen benannte Tests und Krankheiten
 wort: gewöhnliches Wort, Rolle oder Überschrift, zum Beispiel Käufer, Verkäuferin, Mängel, auch falsch geschrieben"""
 _MEANING = ["mensch", "tier", "marke", "ort", "fachbegriff", "wort"]
+_AGAIN = """In einem Text aus Praxis, Kanzlei oder Hausverwaltung ist eine Stelle mit » « markiert. Seltene und ausländische Nachnamen kennst
+du oft nicht, sie können auch wie gewöhnliche Wörter klingen. Entscheide deshalb nur nach dem Satz: Beschreibe zuerst in höchstens zwölf
+Wörtern, was die Stelle im Satz bedeutet, und wähle dann:
+mensch: jemand, der hier etwas tut, sagt, hat, bekommt, unterschreibt oder angesprochen wird
+firma: ein Betrieb oder Hersteller
+sache: Gerät, Produkt, Medikament, Tier, Methode, Krankheit oder Ort"""
+_FIRMS = """Du prüfst Verträge und Briefe für den Datenschutz. Was bedeutet der mit » « markierte Text an dieser Stelle? Antworte für jede Nummer:
+firma: Eigenname eines bestimmten Betriebs, mit dem jemand zu tun hat: Arbeitgeber, Händler, Handwerker, Hausverwaltung, Vermieter, Bank,
+Versicherung
+einrichtung: Klinik, Praxis, Apotheke, Heim, Pflegedienst, Schule oder Verein mit eigenem Namen, zum Beispiel Klinikum Musterhausen, SV Neudorf
+behoerde: Amt, Gericht, Kammer, Berufsgenossenschaft oder Partei
+marke: Hersteller oder Marke eines Geräts, Fahrzeugs, Möbels oder Medikaments, auch Software
+allgemein: kein Eigenname, sondern ein gewöhnliches Wort, eine Abteilung, Rolle, Überschrift oder ein Fachbegriff aus Recht,
+Wirtschaft und Medizin, zum Beispiel Apotheke, Klinik für Kardiologie, Share Deal"""
+_KIND = ["firma", "einrichtung", "behoerde", "marke", "allgemein"]
 
 
 def _starting(status) -> None:
@@ -209,4 +224,33 @@ def settle(suggestions, status=lambda text: None) -> None:
             if answer and answer.get(f"n{n}") in _MEANING:
                 meaning = answer[f"n{n}"]
                 # „Irgendein Wort“ ist kein Gegenbeweis, wenn das kleine Modell einen Menschen erkennt: im Zweifel ersetzen
-                s.accepted, s.settled = meaning == "mensch" or meaning == "wort" and s.score >= MAYBE, True
+                s.accepted, s.settled, s.meaning = meaning == "mensch" or meaning == "wort" and s.score >= MAYBE, True, meaning
+    # Seltene Namen hält das große Modell gern für Marken oder Fachwörter: Bei Widerspruch noch einmal fragen, einzeln und mit ganzem Satz
+    torn = [s for s in todo if s.settled and not s.accepted and s.score >= MAYBE]
+    for number, s in enumerate(torn, 1):
+        status(f"Widersprüche werden geklärt: {number} von {len(torn)}")
+        answer = assistant.ask(_AGAIN, s.passage or s.contexts[0], _AGAIN_FORM, 90) if assistant.available() else None
+        s.meaning = (answer or {}).get("art", "mensch")     # ohne Antwort im Zweifel ersetzen
+        s.accepted = s.meaning == "mensch"
+
+
+_AGAIN_FORM = {"type": "object", "properties": {"grund": {"type": "string", "maxLength": 120}, "art": {"type": "string", "enum": ["mensch", "firma", "sache"]}},
+               "required": ["grund", "art"], "additionalProperties": False}
+
+
+def firms(places: dict[str, list[str]], status=lambda text: None) -> dict[str, bool]:
+    """Ist es der Name einer bestimmten Firma? `places`: Name -> Fundstellen. Ohne Antwort fehlt der Name im Ergebnis."""
+    out: dict[str, bool] = {}
+    names, size = list(places), 10
+    if names:
+        _starting(status)
+    for at in range(0, len(names), size):
+        if not assistant.available():
+            break
+        status(f"Firmen in Texten werden geprüft: {at + 1} bis {min(at + size, len(names))} von {len(names)}")
+        part = names[at:at + size]
+        fields = {f"n{n}": {"type": "string", "enum": _KIND} for n in range(1, len(part) + 1)}
+        answer = assistant.ask(_FIRMS, "\n".join(f"n{n}: {' / '.join(places[name][:2])}" for n, name in enumerate(part, 1)),
+                               {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}, 30 + 8 * len(part))
+        out |= {name: answer[f"n{n}"] in ("firma", "einrichtung") for n, name in enumerate(part, 1) if answer and answer.get(f"n{n}") in _KIND}
+    return out

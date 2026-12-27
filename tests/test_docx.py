@@ -37,7 +37,7 @@ def test_testdaten_word(tmp_path, style):
             assert name not in raw and name not in text, name
     brief, protokoll = "\n".join(texts(res[0].target)), "\n".join(texts(res[1].target))
     assert "Schäferstraße in Bad Homburg" in brief
-    assert "Winter war lang" in protokoll and "Max-Planck-Institut" in protokoll and "Deutsche Bank" in protokoll
+    assert "Winter war lang" in protokoll and "Max-Planck-Institut" in protokoll and "Die Bank_001 und" in protokoll
     if style == "code":
         assert "Sehr geehrte Frau Person_" in brief and "Dr. Person_" in brief
         # "Herr Müller" ist Max, obwohl auch Maria Müller vorkommt
@@ -45,6 +45,7 @@ def test_testdaten_word(tmp_path, style):
         assert f"Herr Person_{max_:03d} war" in brief
     back = undo(res, project, tmp_path / "z")
     assert "am Montag hat sich Max Müller bei uns gemeldet." in "\n".join(texts(back[0].target))
+    assert "Die Deutsche Bank und" in "\n".join(texts(back[1].target))
     if style == "fake":
         assert texts(back[1].target) == [t.replace("Schmidt, Anna", "Anna Schmidt") for t in texts(files[1])]
 

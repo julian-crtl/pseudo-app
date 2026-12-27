@@ -219,3 +219,27 @@ def test_wrong_bar_is_removed_with_one_click(start, monkeypatch):
     w.export()
     wait_for(app, lambda: go.page() == "result")
     assert w.store.project.ignored
+
+
+def test_companies_in_text_are_listed_and_can_be_changed(start, tmp_path, monkeypatch):
+    """Ergebnisseite nennt ersetzte und stehen gelassene Firmen; „Ist ein Mensch“ macht daraus eine Person."""
+    app, w, go = start
+    monkeypatch.setattr(assist, "assistant", Stub({"Tessmark": ("firma", "Firma"), "Hilti": "marke"}))
+    d = Document()
+    d.add_paragraph("Er war bis 2021 bei Tessmark beschäftigt.")
+    d.add_paragraph("Der Verkäufer übergibt die Bohrmaschine von Hilti und den Rasenmäher.")
+    d.save(tmp_path / "vertrag.docx")
+    out = go(tmp_path / "vertrag.docx")
+    assert go.page() == "result"
+    told = dict(w._decisions())
+    assert told["Firmen in Texten"] == "Tessmark = Firma_001" and "Hilti" in " ".join(v for k, v in told.items() if k.startswith("Bleibt stehen"))
+    shot(w, "35_firmen_im_text")
+    copy = next(out.rglob("*.docx"))
+    assert "bei Firma_001 beschäftigt" in Document(copy).paragraphs[0].text
+    w.change_decisions()
+    wait_for(app, lambda: go.page() == "review" and not w.running)
+    w._reclassify("person", "Tessmark")
+    for _ in range(5):
+        app.processEvents()
+    wait_for(app, lambda: go.page() == "review" and not w.running)
+    assert not w.scan.firms.counts and [p.display for p in w.resolver.project.persons.values()] == ["Tessmark"]
