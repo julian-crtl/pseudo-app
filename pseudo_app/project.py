@@ -85,6 +85,7 @@ class Project:
     source_dir: str = ""            # neue Dateien von hier erscheinen von selbst in der Liste
     target_dir: str = ""            # Kopien landen ohne Nachfrage hier
     excluded: list[str] = field(default_factory=list)   # im Quellordner, aber bewusst entfernt
+    revision: int = 2               # 2: Verwendungszweck wird durchsucht statt geleert
     keep_accounts: bool = False     # Rückfrage beantwortet: IBANs in Bankdateien bleiben stehen
 
     # ---- Personen -------------------------------------------------------
@@ -263,6 +264,10 @@ class ProjectStore:
         data["companies"] = [Company(**c) for c in data.get("companies", [])]
         data["rules"] = [Rule(**r) for r in data.get("rules", [])]
         data["files"] = {k: FileRecord(**v) for k, v in data.get("files", {}).items()}
+        if data.setdefault("revision", 1) < 2:          # die alte Voreinstellung wurde wie eine Entscheidung gemerkt
+            data["column_rules"] = {k: v for k, v in data.get("column_rules", {}).items()
+                                    if not (v == "remove" and k.startswith("bank:") and re.search("vwz|verwendungszweck", k))}
+            data["revision"] = 2
         return cls(path, Project(**data), key, head)
 
     @staticmethod

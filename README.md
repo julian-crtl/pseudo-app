@@ -69,9 +69,9 @@ Fälschlich geschwärzte Wörter gibt „Kein Name“ in der PDF-Ansicht überal
 - Verbleibende Rückfragen stehen gesammelt auf einer Seite; gleichartige lassen sich auf einmal beantworten.
 - Bankverbindungen: IBAN, Kontonummer, Kreditkarte, BIC/BLZ, Gläubiger-ID und Mandatsreferenz lassen sich ersetzen oder
   schwärzen. Kontonummer mit BLZ und die passende IBAN bekommen dasselbe Pseudonym.
-- CSV-Exporte von Banksoftware wie StarMoney werden erkannt. Der Verwendungszweck wird standardmäßig entfernt. Stellt man ihn unter
-  „Spalten prüfen“ auf „Text mit Namen“, setzt die App ihn aus seinen Teilen zusammen und durchsucht ihn. Dabei können Namen
-  übersehen werden. Spalten jeder Tabelle lassen sich dort auch durchsuchen oder leeren.
+- CSV-Exporte von Banksoftware wie StarMoney werden erkannt. Den Verwendungszweck setzt die App aus seinen Teilen
+  zusammen und ersetzt darin Namen und Firmen. Dabei kann sie Namen übersehen; wer sicher gehen will, stellt ihn unter „Spalten
+  prüfen“ auf „Inhalt entfernen“. Kommentar- und Notizspalten in Bankdateien werden weiterhin geleert. Spalten jeder Tabelle lassen sich dort auch durchsuchen oder leeren.
 - Stellt man eine Spalte dort auf „Firma“, bekommt jeder Eintrag ein Firmen-Pseudonym, egal was unter „Optionen“ steht (nur
   „Schwärzen“ gilt auch hier).
 - Firmen bekommen Pseudonyme nach Gruppe („Stromanbieter_001“): nach eigenen Regeln, der Kategorie aus der Banksoftware oder

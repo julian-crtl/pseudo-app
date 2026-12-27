@@ -8,7 +8,7 @@ from functools import lru_cache
 from rapidfuzz.distance import Levenshtein
 
 from . import medicine, ner
-from .blocks import Block
+from .blocks import PURPOSE, Block
 from .companies import keyword_group, like_person, listed_group
 from .lexicon import AFTER_TITLE_NOT_NAME, ALSO_SURNAMES, NOT_IN_NAMES, ROLE_WORDS, SURNAMES, first_name_gender
 from .names import (PhraseIndex, WORD, _PARTICLES, fold, is_placeholder, parse_name, split_people,
@@ -85,6 +85,7 @@ class FirmHit:
     start: int
     end: int
     score: float = 1.0
+    sure: bool = False              # so genannt: "Fa. Steinbeißer", "Ihr Einkauf bei …"
 
     @property
     def raw(self) -> str:
@@ -177,7 +178,7 @@ def _good_name(text: str) -> bool:
                 and first_name_gender(name.first.split()[0]) is not None)
 
 
-_JOINED = re.compile(r"\s+(?:und|u\.|&|\+|sowie)\s+|\s*/\s*|(?<=[^\W\d_]{2})(?<!\bdr)(?<!\bmed)(?<!\bprof)(?<!\bdipl)(?<!\bst)\.\s+", re.I)
+_JOINED = re.compile(r"\s*\./\.\s*|\s+(?:und|u\.|&|\+|sowie)\s+|\s*/\s*|(?<=[^\W\d_]{2})(?<!\bdr)(?<!\bmed)(?<!\bprof)(?<!\bdipl)(?<!\bst)\.\s+", re.I)
 _SIGNED = re.compile(r"(?:gez\.\s*)?(?:i\.\s?[AV]\.\s*|ppa\.\s*)", re.I)
 _PERSON, _DOUBT = 0.5, 0.1
 # Hier steht fast immer ein Mensch: "Laut Umberath nimmt er …", "Rücksprache mit Ohlendiek"
@@ -419,6 +420,8 @@ _NO_PLACE = re.compile(r"(?:wohn|einfamilien|mehrfamilien|reihen|ferien|garten|g
 _WITH_KIND = re.compile(rf"(?<![\w-])(?P<kind>(?=[A-ZÄÖÜ])(?i:[^\W\d_]*{_PLACE}))[ \u00a0](?!{_FORM}(?!\w))[A-ZÄÖÜ][^\W\d_]{{2,}}(?![\w-])"
                         rf"|(?<![\w-])[A-ZÄÖÜ][\w-]*-(?P<end>[A-ZÄÖÜ][^\W\d_]+)(?![\w-])")
 _FORM_AFTER = re.compile(rf",?\s*{_FORM}(?!\w)")
+_CALLED_FIRM = re.compile(r"\b(?:Fa\.?|Firma)[ \u00a0]+(?P<name>[A-ZÄÖÜ][\w-]{2,}(?:[ \u00a0](?:&[ \u00a0])?[A-ZÄÖÜ][\w-]{2,})?)")    # im Verwendungszweck
+_BOUGHT = re.compile(r"\bIhr Einkauf bei[ \u00a0]+(?P<name>[^\W_][^,;/+]{2,60})", re.I)       # PayPal
 _BEFORE_FIRM = {"firma", "fa", "firmen", "der", "die", "das", "dem", "den", "des", "bei", "beim", "an", "für", "von", "vom", "durch", "zwischen", "und", "mit",
                 "ein", "eine", "einer", "einem", "im", "in", "auf", "über", "arbeitgeber", "arbeitgeberin", "hersteller", "lieferant", "händler"}
 
@@ -439,6 +442,13 @@ def firm_hits(blocks: list[Block]) -> list[FirmHit]:
         found += [(*m.span(), 1.0) for m in _WITH_FORM.finditer(text)]
         found += [(*m.span(), 0.0) for m in _WITH_KIND.finditer(text) if _place(m.group("kind") or m.group("end"))
                   and not any(a < m.end() and m.start() < b for a, b, _ in found)]
+        called = []
+        for m in [*_CALLED_FIRM.finditer(text), *_BOUGHT.finditer(text)] if block.kind == PURPOSE else ():
+            end = m.end("name")
+            while (last := text.rfind(" ", m.start("name"), end)) > 0 and text[last + 1:end].lower() in NOT_IN_NAMES:
+                end = last                                  # "Fa. Steinbeißer Rechnung"
+            called.append((m.start("name"), end))
+        found = [f for f in found if not any(a < f[1] and f[0] < b for a, b in called)] + [(a, b, 1.0) for a, b in called]
         for start, end, score in found:
             if (m := re.search(r"([^\W\d_][\w-]+)[ \u00a0]+$", text[:start])) and m.group(1)[0].isupper() \
                     and m.group(1).lower() not in _BEFORE_FIRM | ROLE_WORDS and _place(m.group(1)):
@@ -451,15 +461,19 @@ def firm_hits(blocks: list[Block]) -> list[FirmHit]:
                 end = m.end()                               # "Hausverwaltung Grothe Immobilien"
             if m := _FORM_AFTER.match(text, end):
                 end = m.end()
+            if block.kind == PURPOSE and (start, end) not in called:         # "Lohn Januar Mandant Wiesenhütter KG"
+                for w in list(WORD.finditer(text, start, end))[:-1]:
+                    if w.group()[0].isupper() and w.group().lower() in NOT_IN_NAMES | ROLE_WORDS and re.search(r"[^\W\d_]{3}", text[w.end():end]):
+                        start = w.end() + len(text[w.end():end]) - len(text[w.end():end].lstrip(" \u00a0.,:-"))
             while end > start and not (text[end - 1].isalnum() or text[end - 1] == "."):
                 end -= 1
             name = text[start:end]
-            if len(name) < 2 or not any(c.isupper() for c in name) or name.lower() in ROLE_WORDS | _BEFORE_FIRM or re.fullmatch(_FORM, name):
+            if len(name) < (3 if block.kind == PURPOSE else 2) or not any(c.isupper() for c in name) or name.lower() in ROLE_WORDS | _BEFORE_FIRM or re.fullmatch(_FORM, name):
                 continue
             spans.append((start, end, score))
         for start, end, score in sorted(spans, key=lambda s: s[0] - s[1]):      # das längste zählt
             if not any(h.block is block and h.start < end and start < h.end for h in out):
-                out.append(FirmHit(block, start, end, score))
+                out.append(FirmHit(block, start, end, score, any(a <= start and end <= b for a, b in called)))
     return out
 
 
@@ -474,7 +488,7 @@ def suggestions(hits: list[Hit], ignored: set[str]) -> list[Suggestion]:
         item.score = max(item.score, hit.score)
         item.passage = item.passage or context(hit, 160)
         item.strong = item.strong or hit.score >= _PERSON and like_person(hit.raw) \
-            or hit.score >= 0.9 and hit.likely and bool(_SPOKE.search(hit.block.text[:hit.start])) and not (listed_group(hit.raw) or keyword_group(hit.raw))
+            or hit.score >= 0.9 and (hit.block.kind == PURPOSE or hit.likely and bool(_SPOKE.search(hit.block.text[:hit.start]))) and not (listed_group(hit.raw) or keyword_group(hit.raw))
         if len(item.contexts) < 3:
             item.contexts.append(context(hit))
     return sorted(found.values(), key=lambda s: -s.count)

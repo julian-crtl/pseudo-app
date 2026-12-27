@@ -563,7 +563,7 @@ def test_bank_export_in_the_interface(window, tmp_path):
     w.show_columns()
     table = w.files[0].tables[0]
     kinds = lambda: {c.header: c.kind for c in table.columns}
-    assert kinds()["VWZ1"] == kinds()["Kommentar"] == ui.REMOVE
+    assert kinds()["VWZ1"] == ui.TEXT and kinds()["Kommentar"] == ui.REMOVE
     app.processEvents()
     assert w.bank_warning.isVisible()                        # IBANs würden stehen bleiben
     shot(w, "25_bank_spalten")
@@ -571,9 +571,9 @@ def test_bank_export_in_the_interface(window, tmp_path):
     assert not w.bank_warning.isVisible() and w.store.project.detail_modes["account"] == "code"
     first = next(c for c in table.columns if c.header == "VWZ1")
     box = w.kind_boxes[id(first)]
-    box.setCurrentIndex(box.findData(ui.TEXT))               # ein Teil umgestellt: alle Teile folgen
-    assert kinds()["VWZ2"] == ui.TEXT and kinds()["Kommentar"] == ui.REMOVE
-    box.setCurrentIndex(box.findData(ui.REMOVE))
+    box.setCurrentIndex(box.findData(ui.REMOVE))             # ein Teil umgestellt: alle Teile folgen
+    assert kinds()["VWZ2"] == kinds()["Kommentar"] == ui.REMOVE
+    box.setCurrentIndex(box.findData(ui.TEXT))
     w.search_names()
     wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] in ("questions", "review"))
     assert ui.PAGES[w.stack.currentIndex()] == "review"

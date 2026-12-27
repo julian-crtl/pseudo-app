@@ -263,7 +263,10 @@ class Table:
             elif self.bank and _COUNTERPARTY.fullmatch(plain[c] if c < len(plain) else ""):
                 col.kind = FULL
             elif self.bank and _PURPOSE_LIKE.fullmatch(plain[c] if c < len(plain) else ""):
-                col.kind, col.note = REMOVE, "enthält oft Namen, wird geleert"
+                if re.search("vwz|verwendungszweck", plain[c]):
+                    col.kind, col.note = TEXT, "Namen und Firmen darin werden ersetzt"
+                else:
+                    col.kind, col.note = REMOVE, "enthält oft Namen, wird geleert"
             elif found in (FULL, FIRST, LAST):
                 col.kind = found
             elif found == "maybe":

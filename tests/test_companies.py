@@ -65,8 +65,10 @@ def test_group_names_are_usable():
 def test_bank_export_default(export, tmp_path):
     p, res = run([export], Project("p"), tmp_path / "a")
     out = read(res[0])
-    for name in ("VWZ1", "VWZ2", "VWZ3", "Kommentar"):
-        assert set(column(out, name)) == {""}                                   # Voreinstellung: entfernt
+    assert set(column(out, "Kommentar")) == {""}                                # Voreinstellung: entfernt
+    purposes = ["".join(p) for p in zip(*(column(out, f"VWZ{n}") for n in (1, 2, 3)))]
+    assert purposes[0].startswith("Rechnung 4711 Behandlung vom 03.02. für Person_") and purposes[1] == "Abschlag Vertragskonto 12345 Stromanbieter_001"
+    assert purposes[2] == "ABSCHLAG MÄRZ" and purposes[4].startswith("MIETE FEBRUAR AN HERRN Person_")          # durchsucht statt entfernt
     names = column(out, "AgName1")
     assert names[1] == names[2] == "Stromanbieter_001" and names[3] == "Haus_Hof_001" and names[5] == "Firma_001"
     assert names[0].startswith("Person_") and names[4].count("Person_") == 2
@@ -97,6 +99,40 @@ def test_search_purpose(export, tmp_path):
     for stays in ("Rechnung 4711", "Abschlag", "MIETE FEBRUAR", "Rückruf Person_"):
         assert stays in whole, stays
     assert "Stromanbieter_001" in column(out, "VWZ2")[1] + column(out, "VWZ3")[1]
+
+
+PURPOSES = [("Rainer Schlichting", "Nebenkosten 2025 Schlichting EG links", "Schlichting", "Nebenkosten 2025"),
+            ("Dirk Eisenbarth", "Malerarbeiten Bad Fa. Steinbeißer Rechnung 88", "Steinbeißer", "Rechnung 88"),
+            ("PayPal Europe", "PP.8812.PP . Hutmanufaktur Tonart, Ihr Einkauf bei Hutmanufaktur Tonart", "Tonart", "Ihr Einkauf bei Firma_"),
+            ("Steuerbüro", "LOHN JANUAR MANDANT WIESENHUETTER KG", "WIESENHUETTER", "LOHN JANUAR MANDANT Firma_"),
+            ("Kreissparkasse", "Taschengeld Februar", None, "Taschengeld Februar"),
+            ("Bernd Holtkötter", "Uebernahme Tankkosten Skiurlaub danke Bernd", "Bernd", "Tankkosten")]
+
+
+@pytest.mark.parametrize("partner,text,gone,stays", PURPOSES)
+def test_purpose_details(tmp_path, partner, text, gone, stays):
+    """Nachname des Zahlungspartners und Firmen im Verwendungszweck, auch ohne großes Sprachmodell."""
+    path = tmp_path / "u.csv"
+    path.write_text(f"Buchungstag;Betrag;Name Zahlungsbeteiligter;Verwendungszweck\r\n05.02.2026;1,00;{partner};{text}\r\n", "cp1252", newline="")
+    _, res = run([path], Project("p"), tmp_path / "a")
+    new = read(res[0])[1][3]
+    assert stays in new and (gone is None or gone not in new), new
+    assert not res[0].leaks and not res[0].hints
+
+
+def test_old_projects_search_the_purpose(tmp_path, monkeypatch):
+    """Bis 0.19.0 wurde das Leeren wie eine Entscheidung gemerkt. Danach gilt eine eigene Wahl."""
+    from pseudo_app import project as module
+    monkeypatch.setattr(module, "data_dir", lambda: tmp_path)
+    store = ProjectStore.create("Alt", "geheim12")
+    rules = {"bank:vwz": REMOVE, "bank:verwendungszweck": REMOVE, "bank:kommentar": REMOVE, "notiz": REMOVE}
+    store.project.column_rules, store.project.revision = dict(rules), 1
+    store.save()
+    store = ProjectStore.open(store.path, "geheim12")
+    assert store.project.column_rules == {"bank:kommentar": REMOVE, "notiz": REMOVE}
+    store.project.column_rules = dict(rules)
+    store.save()
+    assert ProjectStore.open(store.path, "geheim12").project.column_rules == rules
 
 
 def test_modes(export, tmp_path):
@@ -179,7 +215,7 @@ def test_own_output_again(export, tmp_path):
     count = len(project.companies), len(project.persons)
     project, again = run([res[0].target], project, tmp_path / "b")
     assert (len(project.companies), len(project.persons)) == count
-    assert column(read(again[0]), "AgName1")[1] == "Stromanbieter_001"
+    assert read(again[0]) == read(res[0])
 
 
 FIRM_ROWS = [["Firma", "Vorname", "Nachname", "Notiz"],

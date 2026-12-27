@@ -341,15 +341,18 @@ class CompanyBook:
         out = []
         singles = {k for k in self.entries if " " not in k and len(k) > 4 and k not in SURNAMES and first_name_gender(k) is None}
         for m in WORD.finditer(text) if singles else ():
-            if (key := fold(m.group())) in singles and key not in self.skipped and m.group()[0].isupper():
+            if (key := fold(m.group())) in singles and key not in self.skipped and m.group()[0].isupper() and not _CODE_AFTER.match(text, m.end()):
                 tail = re.match(rf"\s*{_LEGAL.pattern}", text[m.end():], re.I)
                 out.append((m.start(), m.end() + (tail.end() if tail else 0), self.render(key, mode)))
         for start, end, keys, _ in self._index.find(text):
-            if keys[0] not in self.skipped:
+            if keys[0] not in self.skipped and not _CODE_AFTER.match(text, end):
                 tail = re.match(rf"\s*{_LEGAL.pattern}", text[end:], re.I)
                 end += tail.end() if tail else 0
                 out = [s for s in out if s[1] <= start or end <= s[0]] + [(start, end, self.render(keys[0], mode))]
         return out
+
+
+_CODE_AFTER = re.compile(r"_\d{3}")          # "Schule_001" ist schon ein Pseudonym
 
 
 def restore_spans(entries: list[Company], text: str) -> list[tuple[int, int, str]]:
