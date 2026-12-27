@@ -735,3 +735,62 @@ def test_logo(window):
     assert not w.windowIcon().isNull() and w.windowIcon().actualSize(ui.QSize(64, 64)).width() == 64
     data = (Path(__file__).parent.parent / "logo.ico").read_bytes()
     assert data[:4] == b"\x00\x00\x01\x00" and data[4] == 9
+
+
+def test_forget_names(window, tmp_path, monkeypatch):
+    app, w = window
+    from pseudo_app import companies, widgets
+    from pseudo_app.names import parse_name
+    from pseudo_app.project import ProjectStore
+    w.store = ProjectStore.create("Entfernen", "geheim123")
+    for name in ("Max Aichinger", "Erika Sommerfeld", "Tim Kessler", "Eva Lang"):
+        w.store.project.add_person(parse_name(name), name)
+    w.store.project.companies.append(companies.Company("Firma", 1, "Lindqvist KG", "lindqvist"))
+    w.store.save()
+    w.show_files()
+    left = lambda: [p.display for p in w.store.project.persons.values()]
+    seen, answers = [], []
+
+    def confirm(parent, title, text, details_, option=""):
+        seen.append((text, option))
+        return answers.pop(0)
+    monkeypatch.setattr(widgets, "confirm", confirm)
+
+    def use():
+        d = QApplication.activeModalWidget()
+        assert not d.remove_button.isEnabled()
+        d.table.selectRow(0)
+        shot(d, "33_namen_entfernen")
+        answers.append((False, False))
+        d.remove_button.click()
+        assert len(left()) == 4                                 # abgebrochen
+        answers.append((True, False))
+        d.remove_button.click()
+        assert left() == ["Erika Sommerfeld", "Tim Kessler", "Eva Lang"] and d.table.rowCount() == 3
+        d.table.selectAll()
+        d.search.setText("kessler")                             # Ausgeblendetes wird nicht mitgelöscht
+        assert d.selected() == {3}
+        answers.append((True, False))
+        d.remove_button.click()
+        assert left() == ["Erika Sommerfeld", "Eva Lang"]
+        answers.append((True, True))
+        d.all_button.click()
+        assert "ausgeblendet" in seen[-1][0] and "(1)" in seen[-1][1]
+        assert not left() and not w.store.project.companies and not d.all_button.isEnabled()
+        d.accept()
+
+    QTimer.singleShot(50, use)
+    w.show_names()
+    for path in (w.store.path, w.store.path.with_suffix(".bak")):       # auch die Sicherungskopie ist leer
+        other = path.with_name("pruefung.pseudo")
+        other.write_bytes(path.read_bytes())
+        assert not ProjectStore.open(other, "geheim123").project.persons
+    w._go("review")                                             # mitten in der Bearbeitung nur ansehen
+
+    def look():
+        d = QApplication.activeModalWidget()
+        seen.append(d.forget is None and not d.all_button.isEnabled())
+        d.accept()
+    QTimer.singleShot(50, look)
+    w.show_names()
+    assert seen[-1] is True

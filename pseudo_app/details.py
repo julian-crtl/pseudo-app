@@ -243,7 +243,7 @@ class DetailBook:
         name = f"{kind}|{key}"
         if name not in self.entries:
             stored = [d for d in self.project.details if d.kind == kind] if self.mode(kind) == CODE else []
-            number = max((d.number for d in stored), default=0) + 1
+            number = max([self.project.floors.get(prefix(kind), 0)] + [d.number for d in stored]) + 1
             while custom.is_custom(kind) and any(c.code == f"{prefix(kind)}_{number:03d}" for c in self.project.companies):
                 number += 1                                 # eigene Angabe "Verein" neben Firmengruppe "Verein"
             entry = Detail(kind, number, value, key)

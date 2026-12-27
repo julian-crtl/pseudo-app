@@ -77,6 +77,9 @@ Fälschlich geschwärzte Wörter gibt „Kein Name“ in der PDF-Ansicht überal
 - Kontrolllesung: Bei Word, PDF und kürzeren Textspalten liest das große Sprachmodell jeden Abschnitt noch einmal selbst und nennt Menschen,
   Firmen und Anschriften. Übersehenes wird ergänzt; vermeintliche Namen, die es nicht nennt, fragt die App einzeln nach. Das verlängert
   die Laufzeit. Reicht die Zeit nicht für alles, steht das auf der Ergebnisseite.
+- „Bekannte Namen“ zeigt alle Personen eines Projekts. Dort lassen sich einzelne oder alle entfernen, auf Wunsch samt Firmen, Adressen
+  und weiteren Angaben, auch aus der Sicherungskopie. Alte Kopien sind für sie danach nicht mehr wiederherstellbar. Nummern und
+  Ersatznamen entfernter Personen werden nie neu vergeben.
 - Eigene Angaben: Unter „Optionen“ lässt sich benennen, was außerdem ersetzt oder geschwärzt werden soll, etwa „Kundennummer“ oder
   „Beruf“, auf Wunsch mit erfundenen Beispielen. Die App sucht nach passenden Spalten, beschrifteten Werten und Werten, die wie die
   Beispiele aussehen; das große Sprachmodell liest zusätzlich den Text. Das kann einzelne Stellen übersehen und dauert bei langen

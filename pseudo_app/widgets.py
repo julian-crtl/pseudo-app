@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from . import address, companies, custom, details, engine, history, pdf, profiles, theme
 from .profiles import Settings
 from .project import STYLE_CODE, STYLE_FAKE, list_projects
+from .resolver import german_date
 
 
 def label(text: str, name: str = "", wrap: bool = True) -> QLabel:
@@ -66,6 +67,21 @@ def ask(parent, title: str, text: str, yes: str, no: str) -> bool:
     box.setDefaultButton(box.addButton(no, QMessageBox.ButtonRole.RejectRole))
     box.exec()
     return box.clickedButton() is ok
+
+
+def confirm(parent, title: str, text: str, details_: str, option: str = "") -> tuple[bool, bool]:
+    """Löschen bestätigen: (ja, Zusatz angekreuzt). Vorgewählt ist „Abbrechen“."""
+    box = QMessageBox(QMessageBox.Icon.Warning, title, text, parent=parent)
+    box.setInformativeText(details_)
+    check = QCheckBox(option)
+    if option:
+        box.setCheckBox(check)
+    ok = box.addButton("Entfernen", QMessageBox.ButtonRole.DestructiveRole)
+    cancel = box.addButton("Abbrechen", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    return box.clickedButton() is ok, bool(option) and check.isChecked()
 
 
 def check_item(checked: bool, data, enabled: bool = True) -> QTableWidgetItem:
@@ -579,6 +595,92 @@ class ProfilesDialog(Dialog):
         else:
             saved = profiles.save(profiles.free_name(p.name), p.settings)
         self.fill(saved.id)
+
+
+class NamesDialog(Dialog):
+    """Bekannte Namen ansehen und löschen. `forget(Nummern, auch_anderes)` löscht und speichert; None = nur ansehen."""
+
+    def __init__(self, parent, project, forget=None):
+        super().__init__(parent, "Bekannte Namen", 940)
+        self.project, self.forget = project, forget
+        self.resize(940, 600)
+        self.search = QLineEdit(placeholderText="Name oder Pseudonym suchen")
+        self.search.textChanged.connect(lambda _: self._filter())
+        self.box.addWidget(self.search)
+        self.table = make_table(["Echter Name", "Geburtsdatum", "Nummer", "Ersatzname", "Gefundene Schreibweisen"], {1: 118, 2: 118})
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection if forget else QAbstractItemView.SelectionMode.NoSelection)
+        self.table.itemSelectionChanged.connect(self._update)
+        self.box.addWidget(self.table, 1)
+        self.remove_button = button("Ausgewählte entfernen", self.remove_selected)
+        self.all_button = button("Alle entfernen …", self.remove_all)
+        self.hint = label("Zum Entfernen Namen anklicken, mehrere mit gedrückter Strg-Taste." if forget else
+                          "Entfernen geht erst, wenn die laufende Bearbeitung abgeschlossen ist.", "small")
+        self.box.addWidget(self.hint)
+        self.box.addLayout(row(self.remove_button, self.all_button, None, button("Schließen", self.accept, True)))
+        self._fill()
+
+    def _fill(self) -> None:
+        persons = list(self.project.persons.values())
+        self.table.clearSelection()
+        self.table.setRowCount(len(persons))
+        for r, p in enumerate(persons):
+            for c, text in enumerate((p.display, ", ".join(map(german_date, p.births)), f"Person_{p.id:03d}",
+                                      f"{p.fake_first} {p.fake_last}", " | ".join(p.aliases))):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                item.setData(Qt.ItemDataRole.UserRole, p.id)
+                if c == 2:
+                    item.setFont(theme.mono())
+                    item.setForeground(QColor(theme.ACCENT))
+                self.table.setItem(r, c, item)
+        self._filter()
+
+    def _filter(self) -> None:
+        text = self.search.text().casefold()
+        for r in range(self.table.rowCount()):
+            self.table.setRowHidden(r, not any(text in self.table.item(r, c).text().casefold() for c in range(self.table.columnCount())))
+        self._update()
+
+    def selected(self) -> set[int]:
+        """Nur sichtbare Zeilen: durch die Suche ausgeblendete werden nie mitgelöscht."""
+        return {self.table.item(i.row(), 0).data(Qt.ItemDataRole.UserRole) for i in self.table.selectionModel().selectedRows()
+                if not self.table.isRowHidden(i.row())}
+
+    def _other(self) -> int:
+        return len(self.project.companies) + len(self.project.addresses) + len(self.project.details)
+
+    def _update(self) -> None:
+        count = len(self.selected())
+        self.remove_button.setText(f"{count} Namen entfernen" if count > 1 else "Ausgewählten Namen entfernen")
+        self.remove_button.setEnabled(bool(self.forget and count))
+        self.all_button.setEnabled(bool(self.forget and (self.project.persons or self._other())))
+
+    WARNING = ("In schon erstellten Kopien lassen sich diese Pseudonyme danach nicht mehr in die echten Namen zurückübersetzen. "
+               "Das lässt sich nicht rückgängig machen.\n\nDie Originale und Kopien selbst bleiben unverändert. Kommt ein Name später "
+               "wieder vor, bekommt er eine neue Nummer.")
+
+    def remove_selected(self) -> None:
+        ids = self.selected()
+        names = [self.project.persons[p].display for p in sorted(ids)]
+        what = f"„{names[0]}“" if len(names) == 1 else f"{len(names)} Namen"
+        if ids and confirm(self, "Namen entfernen", f"{what} aus diesem Projekt entfernen?", self.WARNING)[0]:
+            self._done(ids, False)
+
+    def remove_all(self) -> None:
+        count, other = len(self.project.persons), self._other()
+        text = "Alle Namen aus diesem Projekt entfernen?" if count != 1 else "Den einzigen Namen aus diesem Projekt entfernen?"
+        if self.search.text():
+            text += " Das gilt auch für Namen, die durch die Suche gerade ausgeblendet sind."
+        yes, more = confirm(self, "Alle Namen entfernen", text, self.WARNING,
+                            f"Auch gespeicherte Firmen, Adressen und weitere Angaben entfernen ({other})" if other else "")
+        if yes:
+            self._done(set(self.project.persons), more)
+
+    def _done(self, ids: set[int], other: bool) -> None:
+        if self.forget(ids, other):
+            self.project = self.parent().store.project
+            self._fill()
 
 
 class NewProjectDialog(Dialog):

@@ -87,6 +87,8 @@ class Project:
     source_dir: str = ""            # neue Dateien von hier erscheinen von selbst in der Liste
     target_dir: str = ""            # Kopien landen ohne Nachfrage hier
     excluded: list[str] = field(default_factory=list)   # im Quellordner, aber bewusst entfernt
+    retired: list[str] = field(default_factory=list)    # Ersatznamen entfernter Personen: nie neu vergeben, sonst träfen alte Kopien den Falschen
+    floors: dict[str, int] = field(default_factory=dict)        # höchste Nummer entfernter Firmen und Angaben, aus demselben Grund
     revision: int = 2               # 2: Verwendungszweck wird durchsucht statt geleert
     keep_accounts: bool = False     # Rückfrage beantwortet: IBANs in Bankdateien bleiben stehen
 
@@ -116,10 +118,28 @@ class Project:
         if name.completeness > person.name.completeness:
             person.first, person.last = name.first, name.last
 
+    # ---- Entfernen --------------------------------------------------------
+    def forget(self, person_ids: set[int]) -> None:
+        """Personen aus dem Projekt löschen. Ihre Nummern und Ersatznamen werden nicht wieder vergeben."""
+        gone = [self.persons.pop(p) for p in person_ids if p in self.persons]
+        keys = {k for p in gone for k in [p.name.key] + [parse_name(a).key for a in p.aliases]}
+        self.retired = sorted(set(self.retired) | {fold(p.fake_last) for p in gone})
+        self.decisions = {k: v for k, v in self.decisions.items() if k not in keys and not set(v) & person_ids}
+        for cache in ("_taken_cache", "_fake_cache"):
+            self.__dict__.pop(cache, None)
+
+    def forget_other(self) -> None:
+        """Firmen, Adressen und weitere Angaben löschen, auch die abgewählten."""
+        for entry in self.companies + self.details:
+            prefix = entry.code.rpartition("_")[0]
+            self.floors[prefix] = max(self.floors.get(prefix, 0), entry.number)
+        self.companies, self.details, self.addresses = [], [], {}
+        self.ignored_companies, self.ignored_details, self.ignored_addresses = [], [], []
+
     def _taken(self) -> tuple[set[str], set[str]]:
         """(vergebene Ersatz-Nachnamen, echte Namensteile), einmal berechnet und dann ergänzt."""
         if "_taken_cache" not in self.__dict__:
-            used = {fold(p.fake_last) for p in self.persons.values()}
+            used = {fold(p.fake_last) for p in self.persons.values()} | set(self.retired)
             real = {t for p in self.persons.values() for t in p.name.tokens}
             self.__dict__["_taken_cache"] = (used, real)
         return self.__dict__["_taken_cache"]

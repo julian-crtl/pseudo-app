@@ -22,7 +22,7 @@ from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, l
 from .resolver import Resolver, german_date
 from .tables import COMPANY, NONE, REMOVE, SWAPPED, TEXT
 from .widgets import (Dialog,
-    DropArea, FileImage, FolderButton, NameRow, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, RestoreDialog,
+    DropArea, FileImage, FolderButton, NameRow, NamesDialog, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, RestoreDialog,
     add_row, ask, button, check_item, label, make_table, row, tool)
 
 APP_NAME = "Pseudonymisierer"
@@ -915,37 +915,29 @@ class MainWindow(QMainWindow):
             self.add_paths([Path(name)])
 
     def show_names(self) -> None:
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Bekannte Namen")
-        dialog.resize(920, 560)
-        persons = list(self.store.project.persons.values())
-        table = make_table(["Echter Name", "Geburtsdatum", "Nummer", "Ersatzname", "Gefundene Schreibweisen"],
-                           {1: 118, 2: 118})
-        table.setRowCount(len(persons))
-        for r, p in enumerate(persons):
-            for c, text in enumerate((p.display, ", ".join(map(german_date, p.births)), f"Person_{p.id:03d}",
-                                      f"{p.fake_first} {p.fake_last}", " | ".join(p.aliases))):
-                item = QTableWidgetItem(text)
-                item.setToolTip(text)
-                if c == 2:
-                    item.setFont(theme.mono())
-                    item.setForeground(QColor(theme.ACCENT))
-                table.setItem(r, c, item)
-        search = QLineEdit(placeholderText="Name oder Pseudonym suchen")
-
-        def search_for(text: str) -> None:
-            for r in range(table.rowCount()):
-                table.setRowHidden(r, not any(text.casefold() in table.item(r, c).text().casefold()
-                                              for c in range(table.columnCount())))
-
-        search.textChanged.connect(search_for)
-        box = QVBoxLayout(dialog)
-        box.setContentsMargins(24, 22, 24, 20)
-        box.setSpacing(14)
-        box.addWidget(search)
-        box.addWidget(table)
-        box.addLayout(row(None, button("Schließen", dialog.accept, True)))
+        # Mitten in einem Durchlauf hängen Funde an den Personen: dann nur ansehen
+        idle = PAGES[self.stack.currentIndex()] in ("files", "result")
+        dialog = NamesDialog(self, self.store.project, self._forget if idle else None)
         dialog.exec()
+
+    def _forget(self, person_ids: set[int], other: bool) -> bool:
+        """Namen endgültig aus dem Projekt löschen, auch aus der Sicherungskopie."""
+        project = self.store.project.clone()
+        project.forget(person_ids)
+        if other:
+            project.forget_other()
+        previous, self.store.project = self.store.project, project
+        try:
+            self.store.save()
+            self.store.save()                   # die Sicherungskopie enthält immer die vorletzte Fassung
+        except OSError as e:
+            self.store.project = previous
+            QMessageBox.critical(self, "Fehler", f"Das Projekt konnte nicht gespeichert werden: {e.strerror}")
+            return False
+        self.before = self.base = self.scan = self.resolver = None          # frühere Stände enthalten die Namen noch
+        self.change_button.hide()
+        self._show_details()
+        return True
 
     # ---- Einlesen und Spalten --------------------------------------------
     def analyze(self, auto: bool = True) -> None:
