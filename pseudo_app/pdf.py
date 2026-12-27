@@ -83,8 +83,8 @@ def _text_blocks(page) -> list[list[_Line]]:
     return out
 
 
-def _table_lines(lines: list[_Line]) -> dict[int, tuple[str, str | None]]:
-    """Tabellen anhand der Lage erkennen: Zeilennummer -> (Art, ganzer Name)."""
+def _rows(lines: list[_Line]) -> list[list[_Line]]:
+    """Textstücke nach ihrer Höhe auf der Seite zu Zeilen ordnen."""
     rows: list[list[_Line]] = []
     for line in sorted(lines, key=lambda l: (l.rect.y0 + l.rect.y1) / 2):
         if rows and rows[-1][0].same_row(line):
@@ -93,6 +93,28 @@ def _table_lines(lines: list[_Line]) -> dict[int, tuple[str, str | None]]:
             rows.append([line])
     for r in rows:
         r.sort(key=lambda l: l.rect.x0)
+    return rows
+
+
+def _titles(lines: list[_Line]) -> dict[int, tuple[str, str, int]]:
+    """Zellen von Tabellen: Zeilennummer -> (Text links daneben, Spaltentitel aus der obersten Zeile, Zahl der Spalten)."""
+    out: dict[int, tuple[str, str, int]] = {}
+    head, before = None, None
+    for row in _rows(lines):
+        if len(row) < 2 or before and row[0].rect.y0 - before[0].rect.y1 > 3 * row[0].rect.height:
+            head = None
+        if len(row) > 1:
+            for c, line in enumerate(row):
+                top = next((h.text for h in head if abs(h.rect.x0 - line.rect.x0) < 1.5 * line.rect.height), "") if head else ""
+                out[line.id] = (row[c - 1].text if c else "", top, len(row))
+            head = head or row
+        before = row
+    return out
+
+
+def _table_lines(lines: list[_Line]) -> dict[int, tuple[str, str | None]]:
+    """Tabellen anhand der Lage erkennen: Zeilennummer -> (Art, ganzer Name)."""
+    rows = _rows(lines)
     label = lambda l: classify_header(l.text) if len(l.text) <= 40 else None
     out: dict[int, tuple[str, str | None]] = {}
 
@@ -254,16 +276,21 @@ class _Group:
 
     def emit(self, part: str, out: list[Block]) -> None:
         """Zeilen zu Absätzen verbinden; Namenszellen von Tabellen bleiben einzeln."""
-        special = _table_lines([l for b in self.blocks for l in b if not l.angle])
+        straight = [l for b in self.blocks for l in b if not l.angle]
+        special, titles = _table_lines(straight), _titles(straight)
         for lines in _paragraphs(self.blocks, special):
             for is_cell, run in itertools.groupby(lines, key=lambda l: l.id in special):
                 run = list(run)
                 for piece in ([l] for l in run) if is_cell else (run,):
                     text, boxes = _join(piece, self.width)
+                    cells = []
+                    for line in (l for l in piece if l.id in titles):
+                        where = [i for i, b in enumerate(boxes) if b and b[1] == line.id]
+                        cells.append((where[0], where[-1] + 1, *titles[line.id]))
                     if self.ocr:
                         boxes = [b and (b[0] * self.matrix, b[1], self.angle) for b in boxes]
                     kind = special[piece[0].id] if is_cell else (None, None)
-                    out.append(Block(part, len(out), text, *kind, boxes=boxes, ocr=self.ocr))
+                    out.append(Block(part, len(out), text, *kind, boxes=boxes, ocr=self.ocr, cells=cells))
 
 
 _LONG = str.maketrans("āĀēĒīĪōŌūŪãÃõÕũŨ", "äÄeEiIöÖüÜäÄöÖüÜ")

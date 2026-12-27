@@ -322,7 +322,8 @@ def _firms_among_names(table: Table, status) -> None:
 
 
 def _described(fields: list[custom.Field]) -> str:
-    return "\n".join(f"- {f.name}" + (f" (zum Beispiel {', '.join(f.samples[:3])})" if f.samples else "") for f in fields)
+    return "\n".join(f"- {f.name}" + (f" (zum Beispiel {', '.join(f.samples[:3])})" if f.samples else "")
+                     + (f" (nicht gemeint: {', '.join(f.wrong[-4:])})" if f.wrong else "") for f in fields)
 
 
 def own_columns(table: Table, project, status=lambda text: None) -> None:
@@ -379,7 +380,7 @@ def own_passages(texts: list[str]) -> list[str]:
     return out
 
 
-def own_texts(texts: list[str], fields: list[custom.Field], status=lambda text: None) -> tuple[list[tuple[custom.Field, str, str]], int]:
+def own_texts(texts: list[str], fields: list[custom.Field], status=lambda text: None, unsure: list | None = None) -> tuple[list[tuple[custom.Field, str, str]], int]:
     """Eigene Angaben im Fließtext: ([(Angabe, Fundstelle, Abschnitt)], Zahl der nicht gelesenen Abschnitte)."""
     passages, found, verdicts, unread = own_passages(texts), [], {}, 0
     if passages and assistant.available():
@@ -402,6 +403,8 @@ def own_texts(texts: list[str], fields: list[custom.Field], status=lambda text: 
                     verdicts[field.kind, value] = _own_fits(field, value, passage)
                 if verdicts.get((field.kind, value), True):
                     found.append((field, value, passage))
+                elif unsure is not None and custom.similar(field, value):       # sieht aus wie die Beispiele: lieber fragen
+                    unsure.append((field, value, next((s for s in sentences(passage) if value in s), value)))
         unread += missed
     return found, unread
 
@@ -431,3 +434,42 @@ def _own_fits(field: custom.Field, value: str, passage: str) -> bool:
     marked = passage[max(0, at - 160):at] + f"»{value}«" + passage[at + len(value):at + len(value) + 100]
     answer = assistant.ask(_OWN_CHECK, f"Art der Angabe: {_described([field])[2:]}\nText: " + marked.replace("\n", " "), _OWN_CHECK_FORM, 90)
     return (answer or {}).get("passt", "ja") == "ja"
+
+
+_OWN_SENTENCES = """Du prüfst Sätze für den Datenschutz. Sage zu jedem Satz, ob darin eine Angabe der genannten Art vorkommt, auch umschrieben, nebenbei oder ohne Beschriftung.
+ja: der Satz verrät für jemanden oder etwas einen konkreten Wert dieser Art
+nein: der Satz handelt nicht davon oder nennt nur die Art ohne Wert"""
+_OWN_PLACES = """In dem Satz steckt eine Angabe der genannten Art. Gib jede Stelle wörtlich zurück, nur die entscheidenden Wörter ohne Beschriftung und Anrede."""
+_YES = {"type": "string", "enum": ["ja", "nein"]}
+
+
+def sentences(text: str) -> list[str]:
+    return [s.strip() for line in text.split("\n") for s in re.split(r"(?<=[a-zäöüß\d)][.!?])\s+(?=[A-ZÄÖÜ])", line) if len(s.strip()) > 3]
+
+
+def own_control(texts: list[str], fields: list[custom.Field], done, status=lambda text: None) -> tuple[list[tuple[custom.Field, str, str]], int]:
+    """Nachkontrolle: In welchen Sätzen steckt noch eine Angabe, obwohl dort nichts ersetzt wird?
+
+    `done(Angabe, Satz)` sagt, ob in dem Satz schon etwas gefunden wurde. Ergebnis: ([(Angabe, Fundstelle, Satz)], nicht geprüfte Abschnitte).
+    """
+    passages, found, unread = own_passages(texts), [], 0
+    for number, passage in enumerate(passages, 1):
+        status(f"Eigene Angaben werden nachkontrolliert: Abschnitt {number} von {len(passages)}")
+        for field in fields:
+            left = [s for s in sentences(passage) if not done(field, s) and (not field.numeric or any(c.isdigit() for c in s))]
+            if not left:
+                continue
+            keys = {f"s{n}": s for n, s in enumerate(left, 1)}
+            answer = assistant.ask(_OWN_SENTENCES, f"Art: {_described([field])[2:]}\n\n" + "\n".join(f"{k}: {s}" for k, s in keys.items()),
+                                   {"type": "object", "properties": {k: _YES for k in keys}, "required": list(keys), "additionalProperties": False},
+                                   40 + 12 * len(keys)) if assistant.available() else None
+            unread += answer is None
+            for sentence in (s for k, s in keys.items() if (answer or {}).get(k) == "ja"):
+                places = assistant.ask(_OWN_PLACES, f"Art: {_described([field])[2:]}\nSatz: {sentence}", {
+                    "type": "object", "properties": {"stellen": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 80}}},
+                    "required": ["stellen"], "additionalProperties": False}, 200) or {}
+                for value in places.get("stellen", []):
+                    value = locate(sentence, custom.trimmed(field, str(value)))
+                    if value and len(value) < 0.7 * len(sentence) and custom.possible(field, value):
+                        found.append((field, value, sentence))
+    return found, unread

@@ -9,7 +9,7 @@ import copy
 import json
 import os
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from . import address, companies, custom, details
@@ -45,7 +45,15 @@ class Settings:
         project.style, project.address_mode = self.style, self.address_mode
         project.detail_modes = {k: getattr(self, k) for k in details.KINDS}
         project.strip_metadata, project.company_mode = self.strip_metadata, self.companies
+        old = {f.kind: f for f in project.custom}
         project.custom = copy.deepcopy(self.custom)
+        for f in project.custom:                            # Gelerntes gehört zum Projekt und bleibt beim Wechsel des Profils erhalten
+            if f.kind in old and not (f.learned or f.wrong):
+                f.learned, f.wrong = list(old[f.kind].learned), list(old[f.kind].wrong)
+
+    def shared(self) -> "Settings":
+        """Zum Speichern als Profil: ohne Werte aus Dokumenten."""
+        return replace(self, custom=custom.shared(self.custom))
 
     @classmethod
     def checked(cls, data: object) -> "Settings":
@@ -112,9 +120,16 @@ def load() -> list[Profile]:
     return sorted(found, key=lambda p: p.name.casefold())
 
 
+def _plain(profile: Profile) -> dict:
+    data = asdict(replace(profile, settings=profile.settings.shared()))
+    for f in data["settings"]["custom"]:
+        del f["learned"], f["wrong"]
+    return data
+
+
 def _store(profiles: list[Profile]) -> None:
     tmp = _path().with_suffix(".tmp")
-    tmp.write_text(json.dumps([asdict(p) for p in profiles], ensure_ascii=False, indent=1), "utf-8")
+    tmp.write_text(json.dumps([_plain(p) for p in profiles], ensure_ascii=False, indent=1), "utf-8")
     os.replace(tmp, _path())
 
 
@@ -141,7 +156,7 @@ def save(name: str, settings: Settings, profile_id: str = "") -> Profile:
     other = by_name(name)
     if other and other.id != profile_id:
         raise ProfileError("Ein Profil mit diesem Namen gibt es schon.")
-    profile = Profile(profile_id or uuid.uuid4().hex, name, settings)
+    profile = Profile(profile_id or uuid.uuid4().hex, name, settings.shared())
     _store([p for p in load() if p.id != profile.id] + [profile])
     return profile
 
@@ -151,7 +166,7 @@ def delete(profile_id: str) -> None:
 
 
 def export(profile: Profile, path: Path) -> None:
-    path.write_text(json.dumps({"format": _FORMAT, "version": 1, **asdict(profile)}, ensure_ascii=False, indent=1), "utf-8")
+    path.write_text(json.dumps({"format": _FORMAT, "version": 1, **_plain(profile)}, ensure_ascii=False, indent=1), "utf-8")
 
 
 def read_file(path: Path) -> Profile:
@@ -169,4 +184,4 @@ def read_file(path: Path) -> Profile:
 def state(project: Project) -> tuple[Profile | None, bool]:
     """Angewendetes Profil und ob das Projekt inzwischen davon abweicht."""
     profile = get(project.profile) if project.profile else None
-    return profile, profile is not None and profile.settings != Settings.of(project)
+    return profile, profile is not None and profile.settings != Settings.of(project).shared()

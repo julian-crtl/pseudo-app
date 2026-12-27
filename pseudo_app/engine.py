@@ -16,7 +16,7 @@ from openpyxl.utils import get_column_letter
 from . import address, companies, custom, details, docx, history, nameorder, pdf, tables, word_convert, xlsx_rewrite
 from .blocks import PURPOSE, Block, Span
 from .lexicon import SURNAMES, first_name_gender
-from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, parse_name, split_people, words
+from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, locate, parse_name, split_people, words
 from .project import FIRST, FULL, LAST, STYLE_FAKE, Person, Project
 from .resolver import Mentions, NameRef, Resolver
 from .tables import COMPANY, NONE, SWAPPED, TABLE_SUFFIXES, TEXT, Table, classify_header, normalize_header
@@ -222,6 +222,16 @@ def remember_columns(project: Project, files: list[SourceFile]) -> None:
                     project.column_rules[key] = FULL if col.kind == SWAPPED else col.kind
 
 
+@dataclass
+class OwnDoubt:
+    """Eigene Angabe, die erst die Nachkontrolle bemerkt hat. Der Nutzer entscheidet."""
+    kind: str
+    name: str
+    value: str
+    sentence: str
+    answer: bool | None = None
+
+
 class Scan:
     """Alle Namensfunde eines Durchlaufs, aus Tabellen und Dokumenten."""
 
@@ -237,6 +247,7 @@ class Scan:
         self.denied: set[str] = set(before.denied) if before else set()     # Schlüssel vermeintlicher Namen: "Bewilli"
         self.renamed: dict[str, str] = dict(before.renamed) if before else {}       # davon Firmen: Schlüssel -> was noch zum Namen gehört
         self.own_hits: dict[tuple[str, str, str], None] = dict(before.own_hits) if before else {}   # eigene Angaben vom Sprachmodell: (Art, Wert, Text)
+        self.own_doubts: list[OwnDoubt] = list(before.own_doubts) if before else []         # Nachkontrolle: vielleicht übersehen
         self.own_unread = before.own_unread if before else 0        # Abschnitte, für die dabei die Zeit fehlte
         self.terms: list[str] = []              # medizinische Fachbegriffe, bleiben stehen
         self.extra: list[str] = list(before.extra) if before else []
@@ -492,6 +503,27 @@ class Scan:
                                 here.append(hit)
                                 self.hits.append((file, hit))
 
+    def all_text(self) -> str:
+        """Ganzer Text der Dateien, um nach Nachgetragenem zu suchen."""
+        texts = [b.text for f in self.files if f.blocks is not None for b in f.blocks]
+        texts += [str(v) for f in self.files if f.blocks is None for t in f.tables for row in t.rows for v in row if v is not None]
+        return "\n".join(texts)
+
+    def teach(self, kind: str, value: str) -> None:
+        """Vom Nutzer nachgetragen: "menschen", "firmen" oder "anschriften", siehe assist.reread(). Wirkt nach einer erneuten Suche."""
+        if kind == "menschen":
+            self.extra.append(value)
+            return
+        self.firm_votes[value] = True
+        for file in self.documents:
+            for block in file.blocks if file.blocks is not None else [c.block for c in file.cell_blocks]:
+                if at := locate(block.text, value):
+                    self.firm_votes[re.sub(r"\s+", " ", at)] = True
+                    found = self.reading.setdefault(block.text, {"menschen": [], "firmen": [], "anschriften": []})
+                    found[kind].append(at)
+        if kind == "anschriften" and not any(value in f[kind] for f in self.reading.values()):      # geht über einen Absatz hinaus
+            self.reading.setdefault(value, {"menschen": [], "firmen": [], "anschriften": []})[kind].append(value)
+
     def _add_partners(self, file: SourceFile) -> None:
         """Wer Zahlungspartner ist, steht im Verwendungszweck derselben Zeile oft nur mit Nachnamen: "Nebenkosten Schlichting"."""
         partners: dict[tuple[int, int], dict[str, str]] = {}
@@ -628,13 +660,29 @@ class Scan:
             return
         from . import assist
         texts = list(dict.fromkeys(b.text for f in self.documents for b in (f.blocks if f.blocks is not None else [c.block for c in f.cell_blocks])))
-        found, self.own_unread = assist.own_texts(texts, self.project.custom, status)
+        found, self.own_unread = assist.own_texts(texts, self.project.custom, status, unsure := [])
         for field, value, passage in found:
-            if self._is_code(value):
-                continue
-            inside = [t for t in texts if (t in passage or passage in t) and value in t]
-            for text in inside or [passage]:            # sonst geht der Wert über einen Absatz hinaus
-                self.own_hits[field.kind, value, text] = None
+            if not self._is_code(value):
+                self.add_own(field.kind, value, passage)
+        # Weiche Angaben wie "Hobby" übersieht das Modell eher: Satz für Satz nachkontrollieren, Neues dem Nutzer zeigen
+        soft = [f for f in self.project.custom if not f.numeric]
+        known = {f.kind: {v for k, v, _ in self.own_hits if k == f.kind} for f in soft}
+
+        def done(field: custom.Field, sentence: str) -> bool:
+            return bool(custom.find(sentence, [field])) or any(locate(sentence, v) for v in known[field.kind])
+        doubts = assist.own_control(texts, soft, done, status)[0] if soft else []
+        taken = {custom.key(v) for _, v, _ in self.own_hits} | {custom.key(w) for f in self.project.custom for w in f.wrong}
+        for field, value, sentence in unsure + doubts:
+            if custom.key(value) not in taken and not self._is_code(value):
+                taken.add(custom.key(value))
+                self.own_doubts.append(OwnDoubt(field.kind, field.name, value, sentence))
+
+    def add_own(self, kind: str, value: str, passage: str) -> None:
+        """Eigene Angabe `value` merken, gefunden in `passage` (Abschnitt oder Satz)."""
+        texts = dict.fromkeys(b.text for f in self.documents for b in (f.blocks if f.blocks is not None else [c.block for c in f.cell_blocks]))
+        inside = [t for t in texts if (t in passage or passage in t) and value in t]
+        for text in inside or [passage]:                # sonst geht der Wert über einen Absatz hinaus
+            self.own_hits[kind, value, text] = None
 
     def resolver(self, assume: bool = False) -> Resolver:
         """Schließt die Suche ab: angenommene Funde werden zu Namensangaben."""
@@ -720,6 +768,47 @@ class Scan:
                 for _, text in xlsx_rewrite.all_texts(file.data):
                     if text not in gone:
                         learn(text)
+
+
+# ---- Eigene Angaben ausprobieren ------------------------------------------
+@dataclass
+class Trial:
+    """Ergebnis eines Probelaufs: nichts wird gespeichert."""
+    hits: list[tuple[str, str, str]]            # (Art, Wert, Textstelle mit » «)
+    texts: str                                  # ganzer Text, um nach Übersehenem zu suchen
+    unread: int = 0
+
+
+def try_fields(path: Path, fields: list[custom.Field], status=lambda text: None) -> Trial:
+    """Was würde mit diesen eigenen Angaben in der Datei gefunden?"""
+    from . import assist
+    project = Project("Probe", custom=copy.deepcopy(fields))
+    file = load(path, Path(path.name), project, status)
+    book, texts, places = details.DetailBook(project), [], {}
+    for table in file.tables:
+        assist.own_columns(table, project, status)
+        for r in range(table.data_start, len(table.rows)):
+            row_details(table, r, book, learn=True)
+            texts.append(" | ".join(str(v) for v in table.rows[r] if v is not None))
+    if file.blocks is not None:
+        book.learn_blocks(file.blocks)
+        texts = [b.text for b in file.blocks]
+        prose = texts
+    else:
+        for text in texts:
+            book.learn_text(text)
+        prose = [c.block.text for c in _cell_blocks(file)]
+    found, unread = assist.own_texts(list(dict.fromkeys(prose)), project.custom, status)
+    for f, value, passage in found:
+        book.learn_custom(f.kind, value, passage)
+    whole = "\n".join(texts)
+    for name, entry in book.entries.items():
+        if custom.is_custom(entry.kind):
+            at = locate(whole, entry.value)
+            i = whole.find(at) if at else -1
+            around = f"{whole[max(0, i - 50):i]}»{at}«{whole[i + len(at):i + len(at) + 50]}" if i >= 0 else f"»{entry.value}«"
+            places[name] = (entry.kind, entry.value, re.sub(r"\s+", " ", around).strip())
+    return Trial(list(places.values()), whole, unread)
 
 
 # ---- Schreiben -----------------------------------------------------------

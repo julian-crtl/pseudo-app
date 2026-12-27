@@ -19,3 +19,4 @@ class Block:
     raw: str | None = None      # zusammengesetzter Name bei getrennten Spalten
     boxes: list = field(default_factory=list, repr=False)   # PDF: Rechteck je Zeichen oder None
     ocr: bool = False           # aus einem Bild gelesen
+    cells: list = field(default_factory=list, repr=False)   # Tabellenzellen darin: (Anfang, Ende, Text links daneben, Spaltentitel, Spalten in der Zeile)

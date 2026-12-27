@@ -249,7 +249,7 @@ class DetailBook:
         return bool(self.fields) or any(self.mode(k) != KEEP for k in KINDS)
 
     def learn(self, kind: str, value: str, key: str) -> None:
-        if self.mode(kind) == KEEP or not key:
+        if self.mode(kind) == KEEP or not key or kind in self.fields and key in map(custom.key, self.fields[kind].wrong):
             return
         name = f"{kind}|{key}"
         if name not in self.entries:
@@ -328,6 +328,8 @@ class DetailBook:
     def learn_blocks(self, blocks: list) -> None:
         for text, _ in joined(blocks):
             self.learn_text(text)
+        for block, start, end, kind in custom.find_cells(blocks, self.project.custom) if self.fields else ():
+            self.learn_custom(kind, block.text[start:end], block.text)
         for block in blocks:
             if block.kind == BIRTH:
                 self.learn_text(block.text, BIRTH)

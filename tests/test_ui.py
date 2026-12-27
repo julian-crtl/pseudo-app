@@ -794,3 +794,81 @@ def test_forget_names(window, tmp_path, monkeypatch):
     QTimer.singleShot(50, look)
     w.show_names()
     assert seen[-1] is True
+
+
+def test_try_out_own_fields(window, tmp_path, monkeypatch):
+    app, w = window
+    from docx import Document
+
+    from pseudo_app import widgets
+    from pseudo_app.custom import Field
+    path = tmp_path / "probe.docx"
+    d = Document()
+    for text in ("Beruf: Lehrer", "Beruf: unterwegs", "Der Vater war Köhler im Harz."):
+        d.add_paragraph(text)
+    d.save(path)
+    monkeypatch.setattr(widgets.QFileDialog, "getOpenFileName", lambda *a, **k: (str(path), ""))
+    dialog = widgets.CustomDialog(w, [Field("Beruf")])
+
+    def trial():
+        t = QApplication.activeModalWidget()
+        wait_for(app, lambda: t.ok.isEnabled())
+        assert [v for _, v in t.rows] == ["Lehrer", "unterwegs"]
+        t.table.item(1, 0).setCheckState(ui.Qt.CheckState.Unchecked)
+        for text, bad in (("Kö", True), ("Bäcker", True), ("Köhler", False)):
+            t.missing.setText(text)
+            t.add_missing()
+            assert t.error.isHidden() is not bad
+        shot(t, "35_ausprobieren")
+        t.save()
+
+    QTimer.singleShot(50, trial)
+    dialog.try_out()
+    assert dialog.fields() == [Field("Beruf", learned=["Köhler"], wrong=["unterwegs"])]
+    dialog.table.cellWidget(0, 0).layout().itemAt(0).widget().setText("Hobby")     # andere Angabe: Gelerntes gilt nicht mehr
+    assert dialog.fields() == [Field("Hobby")]
+
+
+@pytest.mark.parametrize("value,kind", [("Köhler", "eigen:Beruf"), ("Köhler", "menschen"), ("Grubenhof Süd", "firmen")])
+def test_add_what_is_missing(window, tmp_path, value, kind):
+    app, w = window
+    from docx import Document
+
+    from pseudo_app.custom import Field
+    from pseudo_app.project import ProjectStore
+    path = tmp_path / "brief.docx"
+    d = Document()
+    for text in ("Beruf: Lehrer", "Dort war köhler tätig, dann Köhler am Grubenhof Süd."):
+        d.add_paragraph(text)
+    d.save(path)
+    w.store = ProjectStore.create("Fehlt", "geheim123")
+    w.store.project.custom = [Field("Beruf")]
+    w.show_files()
+    w.add_paths([path])
+    (tmp_path / "aus").mkdir()
+    w._set_folder("target", str(tmp_path / "aus"))
+    w.analyze()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] in ("result", "questions"))
+    if ui.PAGES[w.stack.currentIndex()] == "questions":
+        w.questions_done()
+        wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "result")
+    assert w.missing_button.isVisible()
+
+    def fill():
+        m = QApplication.activeModalWidget()
+        m.value.setText("Xaver")
+        m.check()
+        assert "kommt so nicht vor" in m.error.text()
+        m.value.setText(value)
+        m.kind.setCurrentIndex(m.kind.findData(kind))
+        shot(m, "36_fehlt_noch")
+        m.check()
+    QTimer.singleShot(50, fill)
+    w.add_missing()
+    app.processEvents()
+    wait_for(app, lambda: not w.running and ui.PAGES[w.stack.currentIndex()] == "result")
+    out = [p for p in (tmp_path / "aus").rglob("*.docx")]
+    text = "\n".join(p.text for p in Document(out[0]).paragraphs)
+    assert len(out) == 1 and value not in text and "Lehrer" not in text        # dieselbe Kopie, neu gespeichert
+    if kind.startswith("eigen"):
+        assert ProjectStore.open(w.store.path, "geheim123").project.custom[0].learned == [value]

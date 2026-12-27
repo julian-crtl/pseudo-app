@@ -65,6 +65,19 @@ def _table_kinds(root) -> dict:
     return out
 
 
+def _table_titles(root) -> dict:
+    """Absätze in Tabellen -> (Text der Zelle links daneben, Titel der Spalte, Zahl der Spalten)."""
+    out = {}
+    for table in root.iter("{*}tbl"):
+        grid = [[c for c in r if local(c) == "tc"] for r in table if local(r) == "tr"]
+        texts = [[_cell_text(c) for c in r] for r in grid]
+        for r, cells in enumerate(grid):
+            for c, cell in enumerate(cells):
+                for p in cell.iter("{*}p"):
+                    out[p] = (texts[r][c - 1] if c else "", texts[0][c] if r and c < len(texts[0]) else "", len(cells))
+    return out
+
+
 def read(data: bytes) -> list[Block]:
     blocks = []
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
@@ -73,11 +86,11 @@ def read(data: bytes) -> list[Block]:
         for part in zf.namelist():
             if _TEXT_PARTS.fullmatch(part):
                 root = parse(zf.read(part))
-                kinds = _table_kinds(root)
+                kinds, titles = _table_kinds(root), _table_titles(root)
                 for i, (p, nodes) in enumerate(_units(root)):
                     text = "".join(t for _, t in nodes)
                     if text.strip():
-                        blocks.append(Block(part, i, text, *kinds.get(p, (None, None))))
+                        blocks.append(Block(part, i, text, *kinds.get(p, (None, None)), cells=[(0, len(text), *titles[p])] if p in titles else []))
     return blocks
 
 

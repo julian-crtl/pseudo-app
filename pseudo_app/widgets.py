@@ -5,15 +5,17 @@ import copy
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
     QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from . import address, companies, custom, details, engine, history, pdf, profiles, theme
 from .profiles import Settings
+from .llm import assistant
+from .names import key, locate
 from .project import STYLE_CODE, STYLE_FAKE, list_projects
 from .resolver import german_date
 
@@ -317,7 +319,7 @@ class OptionsDialog(Dialog):
         self.custom_button.setToolTip(names)
 
     def edit_custom(self) -> None:
-        dialog = CustomDialog(self, self.custom)
+        dialog = CustomDialog(self, self.custom, getattr(self, "folder", ""))
         if dialog.exec():
             self.custom = dialog.fields()
             self._show_custom()
@@ -362,8 +364,8 @@ class OptionsDialog(Dialog):
 class CustomDialog(Dialog):
     """Eigene Angaben: was außerdem gesucht und ersetzt werden soll."""
 
-    def __init__(self, parent, fields: list[custom.Field]):
-        super().__init__(parent, "Eigene Angaben", 800)
+    def __init__(self, parent, fields: list[custom.Field], folder: str = ""):
+        super().__init__(parent, "Eigene Angaben", 860)
         self.box.addWidget(label("Was soll die App zusätzlich ersetzen? Zum Beispiel Kundennummer, Autokennzeichen oder Beruf. Sie sucht danach in "
                                  "Tabellenspalten und im Text. Beispiele helfen beim Erkennen, mehrere bitte mit Strichpunkt trennen. "
                                  "Bitte nur erfundene Beispiele eintragen, denn sie werden mit Profilen weitergegeben.", "info"))
@@ -374,7 +376,10 @@ class CustomDialog(Dialog):
         self.error.hide()
         self.box.addWidget(self.error)
         self.add_button = button("Eigene Angabe hinzufügen", lambda: self.add(custom.Field("")), icon="plus")
-        self.box.addLayout(row(self.add_button, None, button("Abbrechen", self.reject), button("Übernehmen", self._done, True)))
+        self.try_button = button("Ausprobieren …", self.try_out)
+        self.try_button.setToolTip("Eine Datei auswählen und ansehen, was gefunden würde. Dabei wird nichts gespeichert.")
+        self.box.addLayout(row(self.add_button, self.try_button, None, button("Abbrechen", self.reject), button("Übernehmen", self._done, True)))
+        self.folder = folder
         for f in fields or [custom.Field("")]:
             self.add(f)
 
@@ -382,6 +387,7 @@ class CustomDialog(Dialog):
         r = self.table.rowCount()
         self.table.insertRow(r)
         name = QLineEdit(f.name, placeholderText="z. B. Kundennummer", maxLength=40)
+        name.setProperty("field", copy.deepcopy(f))         # Gelerntes gehört zur Zeile
         examples = QLineEdit(f.examples, placeholderText="z. B. K-12345; K-99887", maxLength=200)
         mode = QComboBox()
         mode.addItem("Pseudonymisieren", address.CODE)
@@ -410,17 +416,203 @@ class CustomDialog(Dialog):
         for r in range(self.table.rowCount()):
             name, examples, mode = (self.table.cellWidget(r, c).layout().itemAt(0).widget() for c in range(3))
             if name.text().strip():
-                out.append(custom.Field(name.text().strip(), examples.text().strip(), mode.currentData()))
+                old, new = name.property("field"), custom.Field(name.text().strip(), examples.text().strip(), mode.currentData())
+                if old.kind == new.kind:
+                    new.learned, new.wrong = list(old.learned), list(old.wrong)
+                out.append(new)
         return out
 
+    def try_out(self) -> None:
+        if not self._valid():
+            return
+        fields = self.fields()
+        if not fields:
+            self.error.setText("Bitte zuerst eine Bezeichnung eintragen.")
+            self.error.show()
+            return
+        name, _ = QFileDialog.getOpenFileName(self, "Womit ausprobieren?", self.folder, "Excel, CSV, Word und PDF (*.xlsx *.xls *.csv *.docx *.doc *.pdf)")
+        if name:
+            self.folder = str(Path(name).parent)
+            dialog = TrialDialog(self, Path(name), fields)
+            if dialog.exec():
+                self.table.setRowCount(0)
+                for f in dialog.fields:
+                    self.add(f)
+
     def _done(self) -> None:
+        if self._valid():
+            self.accept()
+
+    def _valid(self) -> bool:
+        self.error.hide()
         fields = self.fields()
         bad = next((f.name for f in fields if not any(c.isalpha() for c in f.name)), None)
         twice = next((f.name for i, f in enumerate(fields) if f.kind.casefold() in {g.kind.casefold() for g in fields[:i]}), None)
         if bad or twice:
             self.error.setText(f"„{bad}“ ist keine Bezeichnung. Bitte ein Wort eingeben." if bad else f"„{twice}“ steht doppelt in der Liste.")
             self.error.show()
+        return not (bad or twice)
+
+
+class _TrialThread(QThread):
+    status, done, failed = Signal(str), Signal(object), Signal(str)
+
+    def __init__(self, parent, path: Path, fields: list[custom.Field]):
+        super().__init__(parent)
+        self.path, self.fields, self.cancelled = path, copy.deepcopy(fields), False
+
+    def say(self, text: str) -> None:
+        if self.cancelled:
+            raise InterruptedError
+        self.status.emit(text)
+
+    def run(self) -> None:
+        try:
+            assistant.fresh()
+            result = engine.try_fields(self.path, self.fields, self.say)
+        except InterruptedError:
+            return
+        except engine.FileProblem as e:
+            self.failed.emit(str(e))
+        except Exception as e:                          # nie ohne Meldung abstürzen
+            self.failed.emit(f"Das hat nicht geklappt ({type(e).__name__}).")
         else:
+            if not self.cancelled:
+                self.done.emit(result)
+        finally:
+            assistant.stop()
+
+
+class TrialDialog(Dialog):
+    """Probelauf: Was findet die App mit diesen eigenen Angaben? Falsches abwählen, Fehlendes nachtragen."""
+
+    def __init__(self, parent, path: Path, fields: list[custom.Field]):
+        super().__init__(parent, "Ausprobieren", 860)
+        self.fields, self.texts, self.rows = copy.deepcopy(fields), "", []
+        self.info = label(f"{path.name} wird durchsucht. Es wird nichts gespeichert oder verändert.", "info")
+        self.box.addWidget(self.info)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 0)
+        self.box.addWidget(self.bar)
+        self.table = make_table(["", "Angabe", "Gefunden", "Im Text"], {0: 44, 1: 170, 2: 230}, row_height=52)
+        self.table.setWordWrap(True)
+        self.table.setMinimumHeight(260)
+        self.box.addWidget(self.table, 1)
+        self.missing = QLineEdit(placeholderText="Fehlt etwas? Hier so eintragen, wie es im Text steht", maxLength=100)
+        self.kind_box = QComboBox()
+        for f in self.fields:
+            self.kind_box.addItem(f.name, f.kind)
+        self.add_button = button("Ergänzen", self.add_missing)
+        self.missing.returnPressed.connect(self.add_missing)
+        self.box.addLayout(row(self.missing, self.kind_box, self.add_button))
+        self.error = label("", "warntext")
+        self.error.hide()
+        self.box.addWidget(self.error)
+        self.ok = button("Merken", self.save, True)
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), self.ok))
+        self._ready(False)
+        self.thread_ = _TrialThread(self, path, self.fields)
+        self.thread_.status.connect(self.info.setText)
+        self.thread_.done.connect(self.show_result)
+        self.thread_.failed.connect(self._failed)
+        self.thread_.start()
+
+    def _ready(self, on: bool) -> None:
+        for w in (self.missing, self.kind_box, self.add_button, self.ok):
+            w.setEnabled(on)
+        self.bar.setVisible(not on)
+
+    def _failed(self, message: str) -> None:
+        self.bar.hide()
+        self.info.setText(message)
+
+    def show_result(self, result) -> None:
+        self.texts = result.texts
+        for hit in result.hits:
+            self._add_row(*hit)
+        empty = [f.name for f in self.fields if f.kind not in {k for k, _, _ in result.hits}]
+        text = f"{len(result.hits)} Treffer. Falsche bitte abwählen, die App merkt sich das." if result.hits else "Nichts gefunden."
+        if empty and result.hits:
+            text += f" Nichts gefunden für: {', '.join(empty)}."
+        if not assistant.ready() or result.unread:
+            text += " Ohne das große Sprachmodell oder bei zu wenig Zeit wird nicht jede Stelle im Text gelesen."
+        self.info.setText(text)
+        self._ready(True)
+
+    def _add_row(self, kind: str, value: str, around: str) -> None:
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        self.rows.append((kind, value))
+        self.table.setItem(r, 0, check_item(True, r))
+        for c, text in enumerate((next(f.name for f in self.fields if f.kind == kind), value, around), 1):
+            item = QTableWidgetItem(text)
+            item.setToolTip(text)
+            if c != 2:
+                item.setForeground(QColor(theme.MUTED))
+            self.table.setItem(r, c, item)
+
+    def add_missing(self) -> None:
+        kind, problem = self.kind_box.currentData(), missing_problem(self.missing.text(), self.texts)
+        value = " ".join(locate(self.texts, self.missing.text()).split())
+        self.error.setText(problem or "Das steht schon in der Liste.")
+        known = (kind, key(value)) in {(k, key(v)) for k, v in self.rows}
+        self.error.setVisible(bool(problem or known))
+        if not problem and not known:
+            self._add_row(kind, value, "von dir ergänzt")
+            self.table.scrollToBottom()
+            next(f for f in self.fields if f.kind == kind).teach(value)
+            self.missing.clear()
+
+    def save(self) -> None:
+        for r, (kind, value) in enumerate(self.rows):
+            if self.table.item(r, 0).checkState() != Qt.CheckState.Checked:
+                next(f for f in self.fields if f.kind == kind).reject(value)
+        self.accept()
+
+    def done(self, result: int) -> None:
+        if self.thread_.isRunning():                        # vorzeitig geschlossen
+            self.thread_.cancelled = True
+            assistant.stop()
+            self.setEnabled(False)
+            self.thread_.wait(60000)
+        super().done(result)
+
+
+def missing_problem(value: str, text: str) -> str:
+    """Warum sich ein nachgetragener Wert nicht verwenden lässt, sonst ""."""
+    if len(key(value)) < 3:
+        return "Bitte mindestens drei Buchstaben oder Ziffern eintragen, sonst würde zu viel ersetzt."
+    return "" if locate(text, value) else "Das kommt so nicht vor. Bitte die Schreibweise prüfen."
+
+
+class MissingDialog(Dialog):
+    """Nachtragen, was in den Kopien stehen geblieben ist."""
+
+    def __init__(self, parent, fields: list[custom.Field], text: str):
+        super().__init__(parent, "Das fehlt noch", 560)
+        self.text = text
+        self.box.addWidget(label("Was ist in der Kopie stehen geblieben? Die App ersetzt es in allen Dateien dieses Durchlaufs und speichert die Kopien neu.", "info"))
+        self.value = QLineEdit(placeholderText="So eintragen, wie es im Text steht", maxLength=120)
+        self.value.textChanged.connect(lambda _: self.error.hide())
+        self.kind = QComboBox()
+        for name, kind in [("Name eines Menschen", "menschen"), ("Name einer Firma", "firmen"), ("Adresse", "anschriften")] + [(f.name, f.kind) for f in fields]:
+            self.kind.addItem(name, kind)
+        form = QFormLayout()
+        form.setSpacing(12)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.addRow(label("Stelle", wrap=False), self.value)
+        form.addRow(label("Das ist", wrap=False), self.kind)
+        self.box.addLayout(form)
+        self.error = label("", "warntext")
+        self.error.hide()
+        self.box.addWidget(self.error)
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Ersetzen", self.check, True)))
+
+    def check(self) -> None:
+        problem = missing_problem(self.value.text(), self.text)
+        self.error.setText(problem)
+        self.error.setVisible(bool(problem))
+        if not problem:
             self.accept()
 
 

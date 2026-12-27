@@ -236,3 +236,125 @@ def test_half_a_value_is_reported(tmp_path):
     scan.details = details.DetailBook(p)
     _, hints = engine.check([("Seite 1", "IBAN DE02 1203 0000"), ("Seite 1", "0000 2020 51")], tmp_path, p, set(), scan)
     assert len(hints) == 1 and "Konto" in hints[0]
+
+
+FORMS = [("Kaufpreis", "Kaufpreis", "385.000,00 EUR"), ("Gehalt", "Bruttogehalt", "4.150,00 EUR"), ("Beruf", "Beruf", "Altenpflegerin"), ("Pflegegrad", "Pflegegrad", "4"),
+         ("Handelsregisternummer", "Handelsregister", "HRB 20931"), ("Grundbuchblatt", "Blatt", "1187"), ("Chargennummer", "Ch.-B.", "FK7712")]
+
+
+@pytest.mark.parametrize("name,title,value", FORMS)
+def test_forms_and_tables(tmp_path, name, title, value):
+    """Formular (Beschriftung links) und Liste (Titel oben) in einer Word-Tabelle, ohne Beispiel und ohne großes Modell."""
+    d = Document()
+    form = d.add_table(2, 2)
+    for r, cells in enumerate([[title, value], ["Bemerkung", "keine"]]):
+        for c, text in enumerate(cells):
+            form.cell(r, c).text = text
+    d.add_paragraph("Übersicht")
+    listing = d.add_table(3, 2)
+    for r, cells in enumerate([["Zustand", title], ["gut", value], ["offen", ""]]):
+        for c, text in enumerate(cells):
+            listing.cell(r, c).text = text
+    d.save(tmp_path / "a.docx")
+    _, res = run([tmp_path / "a.docx"], Project("p", custom=[Field(name)]), tmp_path / "aus")
+    tables = Document(res[0].target).tables
+    code = tables[0].cell(0, 1).text
+    assert code.endswith("_001") and tables[1].cell(1, 1).text == code
+    assert [tables[0].cell(0, 0).text, tables[0].cell(1, 1).text, tables[1].cell(0, 1).text, tables[1].cell(1, 0).text] == [title, "keine", title, "gut"]
+
+
+def test_neighbouring_headers_are_not_values(tmp_path):
+    d = Document()
+    t = d.add_table(2, 3)
+    for r, cells in enumerate([["Beruf", "Eintritt", "Ort"], ["Maurer", "2019", "Ulm"]]):
+        for c, text in enumerate(cells):
+            t.cell(r, c).text = text
+    d.save(tmp_path / "a.docx")
+    _, res = run([tmp_path / "a.docx"], Project("p", custom=[Field("Beruf")]), tmp_path / "aus")
+    out = Document(res[0].target).tables[0]
+    assert [[out.cell(r, c).text for c in range(3)] for r in range(2)] == [["Beruf", "Eintritt", "Ort"], ["Beruf_001", "2019", "Ulm"]]
+
+
+def test_pdf_table(tmp_path):
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for y, cells in ((100, ["Zustand", "Beruf"]), (120, ["gut", "Altenpflegerin"]), (140, ["offen", "Maurer"])):
+        for x, text in zip((60, 260), cells):
+            page.insert_text((x, y), text, fontsize=11)
+    doc.save(tmp_path / "a.pdf")
+    _, res = run([tmp_path / "a.pdf"], Project("p", custom=[Field("Beruf")]), tmp_path / "aus")
+    raw = everything(res[0].target)
+    assert "Altenpflegerin" not in raw and "Maurer" not in raw and "Zustand" in raw and "offen" in raw
+
+
+def test_learned_and_rejected_values(tmp_path):
+    f = Field("Beruf")
+    f.teach("staatlich  geprüfte Fachkraft")
+    f.teach("Staatlich geprüfte Fachkraft")
+    assert f.learned == ["staatlich geprüfte Fachkraft"]
+    f.reject("Maurer")
+    src = word(tmp_path / "a.docx", "Sie ist staatlich geprüfte Fachkraft.", "Beruf: Maurer", "Beruf: Lehrer")
+    _, res = run([src], Project("p", custom=[f]), tmp_path / "aus")
+    assert lines(res[0].target) == ["Sie ist Beruf_001.", "Beruf: Maurer", "Beruf: Beruf_002"]
+    f.reject("staatlich geprüfte Fachkraft")
+    assert not f.learned and len(f.wrong) == 2
+
+
+def test_learned_values_never_get_into_a_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(profiles, "data_dir", lambda: tmp_path)
+    project = Project("p", custom=[Field("Beruf", learned=["Geheimwert1"], wrong=["Geheimwert2"])])
+    saved = profiles.save("Praxis", Settings.of(project))
+    profiles.export(saved, tmp_path / "x.pseudoprofil")
+    assert all("Geheim" not in p.read_text("utf-8") for p in (tmp_path / "x.pseudoprofil", tmp_path / "profile.json"))
+    project.profile = saved.id
+    assert profiles.state(project) == (profiles.get(saved.id), False)           # gilt nicht als Abweichung
+    profiles.get(saved.id).settings.apply(project)
+    assert project.custom[0].learned == ["Geheimwert1"] and project.custom[0].wrong == ["Geheimwert2"]
+
+
+def test_trial_changes_nothing(tmp_path, monkeypatch):
+    src = word(tmp_path / "a.docx", "Beruf: Lehrer", "Die Mutter ist Floristin.")
+    monkeypatch.setattr(assist, "assistant", Stub([("Floristin", "Beruf")]))
+    before, fields = src.read_bytes(), [Field("Beruf")]
+    trial = engine.try_fields(src, fields)
+    assert [(k, v) for k, v, _ in trial.hits] == [("eigen:Beruf", "Lehrer"), ("eigen:Beruf", "Floristin")] and "»Floristin«" in trial.hits[1][2]
+    assert src.read_bytes() == before and fields == [Field("Beruf")] and list(tmp_path.iterdir()) == [src]
+    table = make(tmp_path / "t.xlsx", [["Name", "Beruf"], ["Max Aichinger", "Koch"]])
+    assert [v for _, v, _ in engine.try_fields(table, fields).hits] == ["Koch"]
+
+
+def test_control_reports_what_was_missed(tmp_path, monkeypatch):
+    """Nachkontrolle Satz für Satz: Übersehenes wird gefragt, nicht stillschweigend übergangen."""
+    src = word(tmp_path / "a.docx", "Sie reitet gern.", "Das Wetter war gut.")
+    stub = Stub([])
+    ask = stub.ask
+
+    def answer(system, user, schema, tokens=400):
+        if "stellen" in schema["properties"]:
+            return {"stellen": ["reitet"]}
+        if "s1" in schema["properties"]:
+            return {k: "ja" if f"{k}: Sie reitet" in user else "nein" for k in schema["properties"]}
+        return ask(system, user, schema, tokens)
+    stub.ask = answer
+    scan, project, res = with_model([src], Project("p", custom=[Field("Hobby")]), tmp_path / "aus", stub, monkeypatch)
+    assert [(d.value, d.sentence) for d in scan.own_doubts] == [("reitet", "Sie reitet gern.")] and lines(res[0].target)[0] == "Sie reitet gern."
+    scan.add_own("eigen:Hobby", "reitet", "Sie reitet gern.")
+    resolver = scan.resolver(True)
+    res = engine.pseudonymize(scan, resolver.project, tmp_path / "aus")
+    assert lines(res[0].target) == ["Sie Hobby_001 gern.", "Das Wetter war gut."]
+
+
+@pytest.mark.parametrize("text,field,want", [
+    ("Reisepass-Nr.: C4F7HK219", Field("Passnummer"), ["C4F7HK219"]), ("Allergien: Penicillin", Field("Allergie"), ["Penicillin"]),
+    ("Körpergröße: 1,64 m", Field("Körpergröße", "1,80 m"), ["1,64 m"]), ("Exposé-Nr. EX-48211", Field("Exposenummer"), ["EX-48211"]),
+    ("Die Kaltmiete beträgt 1.240,00 EUR ab Mai", Field("Kaltmiete"), ["1.240,00 EUR"]), ("Vorgang 118/442/907-1 läuft", Field("Einheitswertnummer", "100/200/300-4"), ["118/442/907-1"]),
+    ("an m.uhde@example.org bis", Field("E-Mail-Adresse"), ["m.uhde@example.org"]), ("Vertrag MV-2024-\n118 vom", Field("Mietvertragsnummer", "MV-2020-001"), ["MV-2024-\n118"])])
+def test_typical_fields(text, field, want):
+    assert [v for v, _ in found(text, field)] == want
+
+
+def test_rejected_code_is_asked_instead_of_dropped(tmp_path, monkeypatch):
+    src = word(tmp_path / "a.docx", "Vorgelegt wurde C4F7HK219 am Schalter.")
+    scan, _, res = with_model([src], Project("p", custom=[Field("Passnummer", "C01X00T47")]), tmp_path / "aus", Stub([("C4F7HK219", "Passnummer")], "nein"), monkeypatch)
+    assert [d.value for d in scan.own_doubts] == ["C4F7HK219"] and "C4F7HK219" in lines(res[0].target)[0]

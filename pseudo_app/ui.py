@@ -16,13 +16,13 @@ from PySide6.QtWidgets import (
 
 from . import __version__, address, assist, companies, details, engine, history, llm, pdf, profiles, theme
 from .llm import assistant
-from .names import parse_name
+from .names import locate, parse_name
 from .profiles import Settings
 from .project import FIRST, FULL, LAST, ProjectStore, WrongPassword, data_dir, list_projects
 from .resolver import Resolver, german_date
 from .tables import COMPANY, NONE, REMOVE, SWAPPED, TEXT
 from .widgets import (Dialog,
-    DropArea, FileImage, FolderButton, NameRow, NamesDialog, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, RestoreDialog,
+    DropArea, FileImage, FolderButton, MissingDialog, NameRow, NamesDialog, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, RestoreDialog,
     add_row, ask, button, check_item, label, make_table, row, tool)
 
 APP_NAME = "Pseudonymisierer"
@@ -936,6 +936,7 @@ class MainWindow(QMainWindow):
             return False
         self.before = self.base = self.scan = self.resolver = None          # frühere Stände enthalten die Namen noch
         self.change_button.hide()
+        self.missing_button.hide()
         self._show_details()
         return True
 
@@ -1133,6 +1134,9 @@ class MainWindow(QMainWindow):
                     where = file.path.name if file.csv_format else f"{file.path.name}, {table.name}"
                     points.append(Point(f"Spalte „{col.header}“\n{where}", f"{col.ask}\n{' · '.join(col.examples)}", [(t, k) for k, t in self._kinds()],
                                         col.kind, lambda kind, table=table, col=col: self._column_answered(table, col, kind), "Spalten"))
+        for item in (d for d in self.scan.own_doubts if d.answer is None):
+            points.append(Point(item.value, f"Vielleicht eine übersehene Angabe „{item.name}“:\n{item.sentence}", [("Ersetzen", True), ("Stehen lassen", False)], True,
+                                lambda on, item=item: self._own_answered(item, on), f"Ist das „{item.name}“?"))
         for item in self.scan.suggestions:
             if not item.accepted and not item.settled:
                 points.append(Point(item.raw, f"Vermutlich kein Name.\n{item.contexts[0] if item.contexts else ''}",
@@ -1155,6 +1159,17 @@ class MainWindow(QMainWindow):
         if changed:
             table.set_kind(col, kind)
         return changed
+
+    def _own_answered(self, item, on: bool) -> bool:
+        item.answer = on
+        if on:
+            self.scan.add_own(item.kind, item.value, item.sentence)
+        else:                                   # nicht noch einmal fragen
+            for project in {id(p): p for p in (self.store.project, self.work)}.values():
+                for field in (f for f in project.custom if f.kind == item.kind):
+                    field.reject(item.value)
+            self._save_list()
+        return False
 
     def _name_answered(self, item, on: bool) -> bool:
         item.accepted, item.settled, item.chosen = on, True, True
@@ -1883,7 +1898,9 @@ class MainWindow(QMainWindow):
         self.folder_button = button("Ordner öffnen", self.open_folder)
         self.change_button = button("Entscheidungen ändern", self.change_decisions)
         self.change_button.setToolTip("Spalten, Namen und Firmen ansehen und die Kopien neu speichern")
-        page.footer(self.change_button, None, self.folder_button, button("Zur Dateiliste", self.show_files, True))
+        self.missing_button = button("Das fehlt noch …", self.add_missing)
+        self.missing_button.setToolTip("Etwas nachtragen, das in den Kopien stehen geblieben ist")
+        page.footer(self.change_button, self.missing_button, None, self.folder_button, button("Zur Dateiliste", self.show_files, True))
         return page
 
     def change_decisions(self) -> None:
@@ -1893,6 +1910,30 @@ class MainWindow(QMainWindow):
             self.show_columns()
         else:
             self.compare_names()
+
+    def add_missing(self) -> None:
+        """Vom Nutzer nachgetragen: überall ersetzen und die Kopien neu speichern."""
+        dialog = MissingDialog(self, self.before.custom, self.scan.all_text())
+        if not dialog.exec():
+            return
+        kind, value = dialog.kind.currentData(), " ".join(dialog.value.text().split())
+        self.auto, self.base, self.points = True, self.before, []
+        if kind == "anschriften" and self.base.address_mode == address.KEEP:
+            self.base.address_mode = address.CODE       # wer eine Adresse nachträgt, will Adressen ersetzt haben
+        if field := next((f for f in self.base.custom if f.kind == kind), None):
+            field.teach(value)
+        else:
+            self.scan.teach(kind, value)
+            for table in (t for f in self.files if f.blocks is None for t in f.tables):     # steht es in einer Spalte, die niemand durchsucht?
+                for col in (c for c in table.columns if c.kind == NONE):
+                    if any(locate(table.text(r, col.index) or "", value) for r in range(table.data_start, len(table.rows))):
+                        table.set_kind(col, TEXT)
+        project, before = self.work, self.scan
+
+        def done(scan: engine.Scan) -> None:
+            self.scan = scan
+            self.compare_names()
+        self._run("Wird nachgetragen …", lambda _: engine.Scan(self.files, project, before), done, step=SEARCH)
 
     def _decisions(self) -> list[tuple[str, str]]:
         """Was die App selbst entschieden hat, in Stichworten."""
@@ -1962,6 +2003,7 @@ class MainWindow(QMainWindow):
             self.result_tree.addTopLevelItem(item)
         shown = self._decisions() if folder and not self.restoring and self.scan else []
         self.change_button.setVisible(bool(shown))
+        self.missing_button.setVisible(bool(shown))
         if shown:
             top = QTreeWidgetItem(["So hat die App entschieden", ""])
             for title, text in shown:

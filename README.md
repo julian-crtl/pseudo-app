@@ -84,6 +84,11 @@ Fälschlich geschwärzte Wörter gibt „Kein Name“ in der PDF-Ansicht überal
   „Beruf“, auf Wunsch mit erfundenen Beispielen. Die App sucht nach passenden Spalten, beschrifteten Werten und Werten, die wie die
   Beispiele aussehen; das große Sprachmodell liest zusätzlich den Text. Das kann einzelne Stellen übersehen und dauert bei langen
   Dokumenten spürbar länger. Die Ergebnisseite zeigt je Angabe, was gefunden wurde. Eigene Angaben gehören zum Bearbeitungsprofil.
+  „Ausprobieren“ zeigt an einer Datei, was gefunden würde, ohne etwas zu speichern; Falsches lässt sich abwählen, Fehlendes ergänzen.
+  Bei weichen Angaben wie „Beruf“ kontrolliert das große Sprachmodell Satz für Satz nach und fragt bei Verdacht unter „Offene Punkte“.
+  Gelernte Werte bleiben verschlüsselt im Projekt und kommen nie in ein Profil.
+- „Das fehlt noch“ auf der Ergebnisseite: Namen, Firmen, Adressen oder eigene Angaben nachtragen, die stehen geblieben sind. Die Kopien
+  werden dabei neu gespeichert.
 - Firmen bekommen Pseudonyme nach Gruppe („Stromanbieter_001“): nach eigenen Regeln, der Kategorie aus der Banksoftware oder
   dem mitgelieferten Firmenverzeichnis samt Stichwörtern. Hält die App einen Menschen für eine Firma oder umgekehrt, lässt
   sich das auf der Seite „Namen prüfen“ ändern; sie merkt es sich als Regel. Eigene Regeln können auch Texte entfernen; sie
