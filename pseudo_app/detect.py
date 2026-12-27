@@ -57,6 +57,7 @@ class Hit:
     model: bool = False             # nur die Sprachmodelle sind sicher, kein Titel oder bekannter Name
     likely: bool = True             # unsicher, aber im Zweifel ersetzen
     score: float = 0.0              # Einschätzung des zweiten Sprachmodells: Mensch (0–1)
+    read: bool = False              # erst in der Kontrolllesung des großen Sprachmodells gefunden
 
     @property
     def key(self) -> str:

@@ -152,6 +152,7 @@ class Table:
     purpose_cols: list[int] = field(default_factory=list)       # Verwendungszweck, von Banksoftware in Stücke geteilt
     bank: bool = False      # Umsatzliste einer Bank oder Banksoftware
     category_col: int | None = None
+    firms: set[str] = field(default_factory=set)        # Einträge in Namensspalten, die laut großem Sprachmodell Firmen sind
     detail_cols: dict[int, str] = field(default_factory=dict)       # Spalte -> Art (Geburt, Telefon, Versicherung)
 
     @property

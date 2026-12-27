@@ -486,19 +486,20 @@ def test_profiles(window, tmp_path, monkeypatch):
     assert len(profiles.load()) == 2
     d.close()
 
-    # Neues Projekt mit Profil
+    # Neues Projekt: nur Name und Passwort, das Profil danach
     def create():
         n = QApplication.activeModalWidget()
         n.name.setText("Drei")
         n.pw1.setText("geheim123")
         n.pw2.setText("geheim123")
-        n.profile_box.setCurrentIndex(n.profile_box.findData(letter.id))
-        assert not n.address_box.isEnabled() and n.address_box.currentData() == address.CODE
+        assert not hasattr(n, "style_box") and not n.findChildren(widgets.QComboBox)
         shot(n, "20_neues_projekt")
         n.check()
 
     QTimer.singleShot(50, create)
     w.new_project()
+    assert not w.store.project.profile and w.store.project.address_mode == address.KEEP
+    w.apply_profile(profiles.get(letter.id))
     assert w.store.project.strip_metadata and w.profile_button.text() == "Profil: Arztbrief"
     shot(w, "21_mit_profil")
 
@@ -727,3 +728,10 @@ def test_own_fields(window, tmp_path):
     text = next((tmp_path / "aus").rglob("*.csv")).read_text("utf-8")
     assert "K-448" not in text and "Kundennummer_002;eilig" in text
     shot(w, "32_ergebnis_eigene")
+
+
+def test_logo(window):
+    app, w = window
+    assert not w.windowIcon().isNull() and w.windowIcon().actualSize(ui.QSize(64, 64)).width() == 64
+    data = (Path(__file__).parent.parent / "logo.ico").read_bytes()
+    assert data[:4] == b"\x00\x00\x01\x00" and data[4] == 9

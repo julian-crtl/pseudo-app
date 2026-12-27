@@ -22,5 +22,5 @@ a = Analysis(["pseudo_app/__main__.py"], pathex=["."], datas=datas, binaries=bin
              excludes=["tkinter", "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", "pytest", "xlwt",
                        "torch", "PIL", "docx", "huggingface_hub", "hf_xet", "httpx", "networkx", "cupy", "matplotlib", "IPython"])
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, exclude_binaries=True, name="Pseudonymisierer", console=False, upx=False)
+exe = EXE(pyz, a.scripts, exclude_binaries=True, name="Pseudonymisierer", console=False, upx=False, icon="logo.ico")
 coll = COLLECT(exe, a.binaries, a.datas, name="Pseudonymisierer", upx=False)

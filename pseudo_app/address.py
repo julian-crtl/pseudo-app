@@ -6,7 +6,7 @@ import secrets
 from dataclasses import dataclass, field
 
 from . import fakenames, medicine
-from .names import fold
+from .names import find_known, fold, key
 
 KEEP, CODE, BLACK = "keep", "code", "black"         # Einstellung im Projekt
 BAR = "█████"                                       # feste Länge, verrät nichts
@@ -31,14 +31,17 @@ _CITY = (rf"[A-ZÄÖÜ][a-zäöüßéèA-ZÄÖÜ.'-]+(?:/[A-ZÄÖÜ]\w+)?"
          rf"[ ][A-ZÄÖÜ][\w-]+(?=[ \t]*(?:$|[,;\n\t)])))?")
 _PLACE = re.compile(rf"(?<![\w.,-])(?P<plz>(?:D[-–\s]\s?)?\d{{5}}|(?:A|CH)[-–\s]\s?\d{{4}})[ \u00a0]{{1,3}}(?P<city>{_CITY})")
 _PLACE4 = re.compile(rf"(?P<plz>(?!(?:19|20)\d\d)\d{{4}})[ \u00a0](?P<city>{_CITY})(?=[ \t]*(?:$|[,;.\n\t)]))")
+# "wohnhaft Bült 3": was vor Postleitzahl und Ort steht und mit einer Hausnummer endet, ist die Straße
+_NEAR = re.compile(rf"(?:^|[\s,;:|(])(?P<s>(?:(?:{_LEAD}|(?:Auf|Hinter|Vor|Bei|Unter|Über|In|An|Zu|Beim|Vorm|Hinterm)[ \u00a0](?:de[mnr][ \u00a0])?)?{_CAP}(?:[ \u00a0]{_CAP})?)[ \u00a0]{_NUM})$")
 _LOOSE = re.compile(rf"(?:^|(?<=[\n\t,;:|]))[ \u00a0]*(?P<s>[A-ZÄÖÜ][^\n\t,;:|\d]{{1,45}}?[ \u00a0]{_NUM}|[A-Z]\d{{1,2}}[ ,]+{_NUM}|"
                     rf"Postfach[ ]\d[\d ]{{1,9}}\d)[ \u00a0]*$")
-_GAP = r"\s*(?:[,;|·–-]|\bin\b)?\s*"
+_GAP = r"\s*(?:[,;|/·•–-]|\bin\b)?\s*"
 _NOT_CITY = {"euro", "eur", "einheiten", "ie", "schritte", "zellen", "patienten", "stück", "uhr", "jahre", "tage", "mal",
              "teilnehmer", "einwohner", "personen", "fälle", "kopien", "copies", "dollar", "franken", "liter", "meter"}
 _NOT_STREET = {"arbeitsplatz", "spielplatz", "rückweg", "hinweg", "atemweg", "harnweg", "infektionsweg", "zugangsweg",
                "schwimmring", "liegeplatz", "bettplatz", "parkplatz", "sitzplatz", "stellplatz", "lösungsweg", "rang", "platz",
                "übertragungsweg", "behandlungsweg", "ausweg", "umweg", "therapieplatz", "studienplatz", "bauchring", "leistenring"}
+_INSIDE = {"am", "an", "auf", "bei", "beim", "der", "die", "das", "dem", "den", "des", "hinter", "im", "in", "unter", "und", "über", "vom", "von", "vor", "vorm", "zu", "zum", "zur"}
 _BEFORE_STREET = {"patient", "patientin", "adresse", "anschrift", "wohnhaft", "herr", "herrn", "frau", "familie", "kunde",
                   "kundin", "betreff", "von", "in", "wohnort", "praxis", "klinik", "tel", "telefon", "seine", "ihre", "die", "der"}
 
@@ -101,6 +104,14 @@ def _street_match(text: str, start: int, end: int) -> tuple[int, int] | None:
     """Vorangestellte Wörter abschneiden, die nicht zur Straße gehören."""
     while (m := re.match(r"([\w.]+)[ \u00a0]+(?=\D)", text[start:end])) and m.group(1).lower().rstrip(".:") in _BEFORE_STREET:
         start += m.end()
+    for m in list(re.finditer(r"(?<![\w-])([a-zäöüß]+)[ \u00a0]+(?=\S+[ \u00a0])", text[start:end]))[::-1]:       # "Unfallort war Bült 3"
+        before = text[start:start + m.start()].split()
+        if m[1] not in _INSIDE and not (before and before[-1].lower() in _INSIDE):      # aber "An der alten Mühle 4"
+            start += m.end()
+            break
+    if re.search(r"\b(?:Nr\.?|Nummer|Raum|Zimmer|Etage|Seite|Uhr)\s\S+$|\b(?:Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\s(?:19|20)\d\d$",
+                 text[start:end]):
+        return None
     word = re.match(r"[^\W\d_]+", text[start:end])
     if word and (word.group().lower() in _NOT_STREET or re.search(rf"^{_ALONE}\s\d", text[start:end])):
         return None
@@ -124,6 +135,8 @@ def find(text: str) -> list[Found]:
         if street is None:
             line = re.sub(_GAP + "$", "", before)
             if (m := _LOOSE.search(line)) and "\n\n" not in before[len(line):]:
+                street = _street_match(text, *m.span("s"))
+            elif m := _NEAR.search(line):
                 street = _street_match(text, *m.span("s"))
         alone = re.search(r"(?:^|[\n\t,;:(])\s*$|\b(?:in|aus|nach)\s$", before) and re.match(r"\s*(?:$|[\n\t,;.)])", text[end:])
         if street is None and not alone:
@@ -210,6 +223,17 @@ class Book:
                 entry.fake_city = city
         self._fakes |= {street_key(entry.fake_street), place_key("", entry.fake_city)}
 
+    def learn_whole(self, text: str) -> None:
+        """Anschrift, die das große Sprachmodell als Ganzes erkannt hat: "Bült 3, 48143 Münster"."""
+        text = re.sub(r"\s+", " ", re.sub(r"\s*\([^)]*\)", "", text)).strip(" ,;.")            # "Zum Wasserturm 3 (Hinterhaus), …"
+        if whole := [f for f in find(text) if f.street and f.place]:
+            for f in whole:
+                self.learn(f.street_text, f.plz, f.city)
+            return
+        m = re.fullmatch(rf"(?P<s>[^\W\d_].{{1,60}}?[ ]?{_NUM})?(?:{_GAP}(?<!\d)(?P<plz>(?:D[- ])?\d{{5}}|(?:A|CH)[- ]\d{{4}})[ ](?P<city>[^\d,;]{{2,50}}))?", text)
+        if m and (m["s"] or m["plz"]):
+            self.learn(m["s"] or "", m["plz"] or "", (m["city"] or "").strip())
+
     def learn_text(self, text: str) -> None:
         for f in find(text):
             self.learn(f.street_text, f.plz, f.city)
@@ -234,6 +258,13 @@ class Book:
             entry = self._match(f.street_text, f.plz, f.city)
             if self.active(entry):
                 out += [(*where, self.render(entry, kind)) for where, kind in ((f.street, "Straße"), (f.place, "Ort")) if where]
+        # Bekannte Straßen auch dort, wo Postleitzahl und Ort fehlen oder die Schreibweise ungewöhnlich ist
+        known = {key(a.street): (a, "Straße") for a in self.entries.values() if re.search(r"[^\W\d_]{3}.*\d", a.street)}
+        known |= {key(a.place): (a, "Ort") for a in self.entries.values() if a.plz and a.city}
+        for start, end, found in find_known(text, known, 8):
+            entry, kind = known[found]
+            if self.active(entry) and not re.match(r"[-/]?\d|[.,]\d", text[end:]) and not any(s < end and start < e for s, e, _ in out):
+                out.append((start, end, self.render(entry, kind)))
         return out
 
     def block_spans(self, blocks: list) -> dict[tuple[str, int], list[tuple[int, int, str]]]:

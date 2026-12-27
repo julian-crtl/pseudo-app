@@ -10,11 +10,10 @@ from functools import lru_cache
 
 from .address import BLACK, CODE
 from .companies import clean_group
-from .names import fold, is_placeholder
+from .names import RUN, find_known, fold, is_placeholder, key
 
 PREFIX = "eigen:"           # Art einer Spalte oder Angabe: "eigen:Kundennummer"
 MAX_FIELDS = 12
-_RUN = re.compile(r"[^\W_]+")
 # Übliche Kurzformen: Bezeichnungen in einer Zeile bedeuten dasselbe
 _SAME = [set(line.split()) for line in (
     "bankleitzahl blz", "autokennzeichen kfzkennzeichen kennzeichen amtlkennzeichen amtlicheskennzeichen kfzkz", "kundennr kdnr kndnr", "aktenzeichen az aktennr",
@@ -91,36 +90,10 @@ def for_header(fields: list[Field], header: str) -> Field | None:
     return next((f for f in fields if any(_same(f.name, p) for p in parts)), None)
 
 
-def key(value: str) -> str:
-    """"MS-XY 443" und "MS XY 443" sind dasselbe."""
-    return "".join(_RUN.findall(value)).casefold()
-
-
 def spreads(value: str) -> bool:
     """Eindeutig genug, um überall ersetzt zu werden? "7" oder "ja" gelten nur, wo sie gefunden wurden."""
     k = key(value)
     return len(k) >= (5 if any(c.isdigit() for c in k) else 4)
-
-
-def find_known(text: str, known: dict[str, object], longest: int) -> list[tuple[int, int, str]]:
-    """Bekannte Werte (Schlüssel aus key()) im Text: [(Anfang, Ende, Schlüssel)], der längste gewinnt."""
-    runs = [m.span() for m in _RUN.finditer(text)]
-    out, i = [], 0
-    while i < len(runs):
-        joined, best = "", None
-        for j in range(i, min(len(runs), i + longest)):
-            if j > i and (runs[j][0] - runs[j - 1][1] > 3 or "_" in text[runs[j - 1][1]:runs[j][0]]):
-                break
-            joined += text[slice(*runs[j])].casefold()
-            if joined in known and text[runs[j][1]:runs[j][1] + 1] != "_" and text[max(0, runs[i][0] - 1):runs[i][0]] != "_":
-                best = j
-        if best is None:
-            i += 1
-        else:
-            start, end = runs[i][0], runs[best][1]
-            out.append((start, end, "".join(_RUN.findall(text[start:end])).casefold()))
-            i = best + 1
-    return out
 
 
 @lru_cache(maxsize=64)

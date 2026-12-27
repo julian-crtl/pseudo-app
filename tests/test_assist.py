@@ -19,6 +19,7 @@ class Stub:
 
     def __init__(self, answers=None, header=False):
         self.answers, self.header, self.seen = answers or {}, header, []
+        self.read = None                                    # Kontrolllesung: {"menschen": [...], …}, None = keine Antwort
         self.again = {}                                     # Antworten auf die Nachfrage bei Widerspruch
 
     def available(self):
@@ -26,6 +27,8 @@ class Stub:
 
     def ask(self, system, user, schema, tokens=400):
         self.seen.append(user)
+        if "menschen" in schema["properties"]:                  # Kontrolllesung
+            return self.read and {k: [v for v in self.read.get(k, []) if v in user] for k in schema["properties"]}
         if "art" in schema["properties"]:
             return next(({"grund": "", "art": v} for k, v in self.again.items() if f"»{k}«" in user), {"grund": "", "art": "sache"})
         out = {}

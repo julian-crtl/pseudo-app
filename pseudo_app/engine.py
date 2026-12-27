@@ -24,6 +24,8 @@ from .tables import COMPANY, NONE, SWAPPED, TABLE_SUFFIXES, TEXT, Table, classif
 if TYPE_CHECKING:                       # das Sprachmodell wird erst bei Bedarf geladen
     from .detect import FirmHit, Hit, Suggestion
 
+FIRM_TAIL = re.compile(r"(?:[ \u00a0](?:&[ \u00a0])?[A-ZÄÖÜ][\w-]+){0,3}")         # großgeschriebene Wörter gleich dahinter
+READ_CELLS = 15000          # so viele Zeichen aus Textspalten liest das große Modell höchstens selbst
 SUFFIXES = TABLE_SUFFIXES | {".docx", ".doc", ".pdf"}
 
 _GENDERS = {"m": "m", "maennlich": "m", "mann": "m", "herr": "m", "male": "m",
@@ -230,6 +232,10 @@ class Scan:
         self.cells: list[CellHit] = []
         self.hits: list[tuple[SourceFile, Hit]] = []
         self.suggestions: list[Suggestion] = list(before.suggestions) if before else []
+        self.reading: dict[str, dict[str, list[str]]] = dict(before.reading) if before else {}      # Kontrolllesung: Abschnitt -> Funde
+        self.unread = before.unread if before else 0                # Abschnitte, für die dabei die Zeit fehlte
+        self.denied: set[str] = set(before.denied) if before else set()     # Schlüssel vermeintlicher Namen: "Bewilli"
+        self.renamed: dict[str, str] = dict(before.renamed) if before else {}       # davon Firmen: Schlüssel -> was noch zum Namen gehört
         self.own_hits: dict[tuple[str, str, str], None] = dict(before.own_hits) if before else {}   # eigene Angaben vom Sprachmodell: (Art, Wert, Text)
         self.own_unread = before.own_unread if before else 0        # Abschnitte, für die dabei die Zeit fehlte
         self.terms: list[str] = []              # medizinische Fachbegriffe, bleiben stehen
@@ -335,6 +341,8 @@ class Scan:
             return companies.BLACK if mode == companies.BLACK else companies.GROUPS
         if mode == companies.AUTO:
             mode = companies.GROUPS
+            if text.strip() in table.firms:
+                return mode
             if not table.bank:                              # sonst nur, was sicher eine Firma und noch keine Person ist
                 return mode if companies.is_company(text) and parse_name(text).key not in self._known else companies.AS_PERSON
         if mode == companies.AS_PERSON or companies.is_company(text, *self._looks.get(text.strip(), ())):
@@ -397,6 +405,92 @@ class Scan:
             if old := decided.get(parse_name(item.raw).key):
                 item.accepted, item.settled, item.chosen, item.meaning = old.accepted, old.settled, old.chosen, old.meaning
         self._add_doubtful_firms()
+        self._apply_reading()
+
+    def _read_again(self, status) -> None:
+        """Das große Modell liest die Texte selbst; Abweichungen von der bisherigen Suche werden geklärt."""
+        from . import assist
+        from .detect import context
+        texts = [b.text for f in self.documents if f.blocks is not None for b in f.blocks]
+        cells = list(dict.fromkeys(c.block.text for f in self.documents if f.blocks is None for c in f.cell_blocks))
+        texts += cells if sum(map(len, cells)) < READ_CELLS else []         # lange Kontoauszüge würden zu lange dauern
+        self.reading, self.unread = assist.reread(texts, status)
+        self._apply_reading()
+        # Vermeintliche Menschen, die das Modell beim Lesen nicht genannt hat, einzeln nachfragen
+        named = {t for found in self.reading.values() for v in found[assist.PEOPLE] for t in parse_name(v).tokens}
+        fixed = {h.key for _, h in self.hits if h.titled or h.prio <= 1 and not h.read}
+        doubtful: dict[str, Hit] = {}
+        accepted = {parse_name(s.raw).key for s in self.suggestions if s.accepted and not s.chosen}
+        for _, hit in self.hits:
+            if (hit.sure or hit.key in accepted) and hit.key not in fixed and not hit.read and not set(parse_name(hit.raw).tokens) & named \
+                    and any(hit.block.text in p or p in hit.block.text for p in self.reading):
+                doubtful.setdefault(hit.key, hit)
+        for number, (key, hit) in enumerate(doubtful.items(), 1):
+            status(f"Zweifelhafte Namen werden nachgeprüft: {number} von {len(doubtful)}")
+            meaning = assist.meaning(context(hit, 160))
+            if meaning == "firma" and self._firms_wanted:           # "Zimmermann Dachbau": als Firma ersetzen, nicht stehen lassen
+                self.renamed[key] = FIRM_TAIL.match(hit.block.text, hit.end).group().rstrip()
+            if meaning != "mensch":
+                self.denied.add(key)
+        self._apply_reading()
+
+    def _apply_reading(self) -> None:
+        """Ergebnis der Kontrolllesung auf die Funde anwenden, auch nach einer erneuten Suche."""
+        if not self.reading:
+            return
+        from . import assist, medicine
+        from .detect import FirmHit, Hit, Suggestion
+        for _, hit in self.hits:
+            if hit.key in self.denied and not hit.titled:
+                hit.sure = hit.likely = False
+        for file, hit in self.hits:
+            if hit.key in self.renamed and not hit.titled:
+                tail = self.renamed[hit.key]
+                end = hit.end + len(tail) if hit.block.text.startswith(tail, hit.end) else 0
+                over = [h for _, h in self.firm_hits if h.block is hit.block and h.start < end and hit.start < h.end]
+                if end and not any(h.start <= hit.start and end <= h.end for h in over):
+                    self.firm_hits = [(f, h) for f, h in self.firm_hits if not any(h is x for x in over)] + [(file, FirmHit(hit.block, hit.start, end, 1.0, True))]
+        known = {parse_name(s.raw).key: s for s in self.suggestions}
+        for key in self.denied:
+            if key in known and not known[key].chosen:
+                known[key].accepted, known[key].settled = False, True
+            elif key not in known and (raw := next((h.raw for _, h in self.hits if h.key == key), "")):
+                self.suggestions.append(Suggestion(raw, accepted=False, settled=True))
+        by_block: dict[int, list] = {}
+        for _, h in self.hits + self.firm_hits:
+            by_block.setdefault(id(h.block), []).append(h)
+        kept = {k for s in self.suggestions if s.chosen and not s.accepted for k in [parse_name(s.raw).key]} | set(self.project.ignored)
+        for file in self.documents:
+            prose = {id(b) for b in _prose(file)}
+            for block in file.blocks if file.blocks is not None else [c.block for c in file.cell_blocks]:
+                if block.kind in (FULL, FIRST, LAST):
+                    continue
+                for passage, found in self.reading.items():
+                    if block.text not in passage and passage not in block.text:
+                        continue
+                    here = by_block.setdefault(id(block), [])
+                    for value in sorted(found[assist.FIRMS], key=len, reverse=True) if self._firms_wanted and id(block) in prose else ():
+                        for start, end in _places(block.text, value):
+                            if self._is_code(value) or any(isinstance(h, FirmHit) and h.start <= start and end <= h.end for h in here):
+                                continue
+                            inner = [h for h in here if isinstance(h, FirmHit) and h.start < end and start < h.end]     # "Meier" statt "Meier Immobilien GmbH"
+                            self.firm_hits = [(f, h) for f, h in self.firm_hits if not any(h is x for x in inner)]
+                            hit = FirmHit(block, start, end, 0.95)
+                            here[:] = [h for h in here if not any(h is x for x in inner)] + [hit]
+                            self.firm_hits.append((file, hit))
+                    for value in found[assist.PEOPLE]:
+                        name = parse_name(value)
+                        if not name.tokens or len(name.tokens) > 5 or name.key in kept | self.denied or self._is_code(value) or not value[0].isupper():
+                            continue
+                        for start, end in _places(block.text, value):
+                            near = [h for h in here if h.start < end and start < h.end]
+                            for h in near:                              # zwei Meinungen für einen Menschen: ersetzen
+                                if isinstance(h, Hit) and not h.sure and not h.term:
+                                    h.sure = True
+                            if not near and not medicine.overrides_name(block.text, start, end):
+                                hit = Hit(block, start, end, value, sure=True, read=True)
+                                here.append(hit)
+                                self.hits.append((file, hit))
 
     def _add_partners(self, file: SourceFile) -> None:
         """Wer Zahlungspartner ist, steht im Verwendungszweck derselben Zeile oft nur mit Nachnamen: "Nebenkosten Schlichting"."""
@@ -512,6 +606,7 @@ class Scan:
                     and cell.name not in self.groups and book.group_for(cell.name, cell.category) == companies.OTHER:
                 names[cell.name] += 1
         assist.settle(self.suggestions, status)
+        self._read_again(status)
         self._add_doubtful_firms()
         from .detect import context
         places: dict[str, list[str]] = {}
@@ -575,6 +670,9 @@ class Scan:
             if cell.mode == companies.GROUPS:
                 self.firms.learn(cell.name, cell.category, self.groups.get(cell.name, ""))
         self._find_firms(chosen_firms)
+        for passage, found in self.reading.items():
+            for value in found["anschriften"]:
+                self.book.learn_whole(value)
         for kind, value, text in self.own_hits:
             if kind in self.details.fields:
                 self.details.learn_custom(kind, value, text)
@@ -798,9 +896,15 @@ def _cell_blocks(file: SourceFile) -> list[CellBlock]:
     return out
 
 
+def _places(text: str, value: str) -> list[tuple[int, int]]:
+    """Stellen, an denen `value` als ganzes Wort steht; im Text darf dazwischen ein Zeilenumbruch liegen."""
+    pattern = r"\s+".join(map(re.escape, value.split()))
+    return [m.span() for m in re.finditer(rf"(?<![\w-]){pattern}(?![\w-])", text)] if pattern else []
+
+
 def _prose(file: SourceFile) -> list[Block]:
-    """Texte, in denen auch Firmen gesucht werden: Dokumente und der Verwendungszweck in Bankdateien."""
-    return file.blocks if file.blocks is not None else [c.block for c in file.cell_blocks if file.tables[c.table].bank]
+    """Texte, in denen auch Firmen gesucht werden: Dokumente und durchsuchte Textspalten."""
+    return file.blocks if file.blocks is not None else [c.block for c in file.cell_blocks]
 
 
 _FORM_CASE = {f.lower(): f for f in ("GmbH", "mbH", "KG", "AG", "OHG", "UG", "GbR", "SE", "eG", "e.K.", "e.V.")}

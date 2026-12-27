@@ -74,6 +74,9 @@ Fälschlich geschwärzte Wörter gibt „Kein Name“ in der PDF-Ansicht überal
   prüfen“ auf „Inhalt entfernen“. Kommentar- und Notizspalten in Bankdateien werden weiterhin geleert. Spalten jeder Tabelle lassen sich dort auch durchsuchen oder leeren.
 - Stellt man eine Spalte dort auf „Firma“, bekommt jeder Eintrag ein Firmen-Pseudonym, egal was unter „Optionen“ steht (nur
   „Schwärzen“ gilt auch hier).
+- Kontrolllesung: Bei Word, PDF und kürzeren Textspalten liest das große Sprachmodell jeden Abschnitt noch einmal selbst und nennt Menschen,
+  Firmen und Anschriften. Übersehenes wird ergänzt; vermeintliche Namen, die es nicht nennt, fragt die App einzeln nach. Das verlängert
+  die Laufzeit. Reicht die Zeit nicht für alles, steht das auf der Ergebnisseite.
 - Eigene Angaben: Unter „Optionen“ lässt sich benennen, was außerdem ersetzt oder geschwärzt werden soll, etwa „Kundennummer“ oder
   „Beruf“, auf Wunsch mit erfundenen Beispielen. Die App sucht nach passenden Spalten, beschrifteten Werten und Werten, die wie die
   Beispiele aussehen; das große Sprachmodell liest zusätzlich den Text. Das kann einzelne Stellen übersehen und dauert bei langen

@@ -1,6 +1,7 @@
 """Aussehen „Dunkelkammer“: Farben, Schrift, Symbole."""
 from __future__ import annotations
 
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -59,6 +60,25 @@ def icon(name: str, color: str = TEXT, size: int = 18) -> QIcon:
 
 
 @lru_cache(maxsize=20)
+def logo_pixmap(size: int, margin: float = 0) -> QPixmap:
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    edge = size * margin
+    QSvgRenderer(str(DATA / "symbole" / "logo.svg")).render(painter, QRectF(edge, edge, size - 2 * edge, size - 2 * edge))
+    painter.end()
+    return pixmap
+
+
+def logo() -> QIcon:
+    """Programmsymbol für Fenster, Taskleiste und Dock. Im Dock haben Symbole ringsum etwas Luft."""
+    result = QIcon()
+    for size in (16, 20, 24, 32, 40, 48, 64, 128, 256, 512):
+        result.addPixmap(logo_pixmap(size, 0.09 if sys.platform == "darwin" else 0))
+    return result
+
+
 def dot(state: str) -> QIcon:
     color, filled = STATES[state]
     pixmap = QPixmap(48, 48)

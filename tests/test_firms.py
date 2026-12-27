@@ -96,10 +96,11 @@ def test_own_decisions(tmp_path):
 def test_judgement_survives_a_second_scan(tmp_path, stub):      # noqa: F811
     s = stub({"Tessmark": ("firma", "Firma")})
     scan, project, _, _ = go(tmp_path, Project("p"), "Er war bis 2021 bei Tessmark beschäftigt.")
-    asked = len(s.seen)
+    questions = lambda: [x for x in s.seen if not x.startswith("Text:")]          # ohne Kontrolllesung
+    asked = len(questions())
     again = engine.Scan(scan.files, Project("p"), scan)
     again.ask_model()
-    assert len(s.seen) == asked and [again.is_firm(h) for _, h in again.firm_hits] == [True]
+    assert len(questions()) == asked and [again.is_firm(h) for _, h in again.firm_hits] == [True]
 
 
 def test_company_taken_for_a_person(tmp_path, stub):     # noqa: F811

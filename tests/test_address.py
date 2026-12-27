@@ -166,3 +166,10 @@ def test_saved_in_project():
     assert b"Lindenweg" not in store.path.read_bytes()
     again = ProjectStore.open(store.path, "geheim123").project
     assert again.addresses[1].display == "Lindenweg 3, 50667 Köln" and again.next_address == 2
+
+
+@pytest.mark.parametrize("text,street", [
+    ("wohnhaft Bült 3, 48143 Münster", "Bült 3"), ("Neubrückenstraße 12 / 48143 Münster", "Neubrückenstraße 12"), ("Kirchweg 5 • 48143 Münster", "Kirchweg 5"),
+    ("am 3. Mai 2024, 48143 Münster", ""), ("Termin in Raum 4, 48143 Münster", "")])
+def test_street_before_the_town(text, street):
+    assert [(f.street_text, f.plz) for f in address.find(text)] == [(street, "48143")]

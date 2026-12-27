@@ -223,3 +223,19 @@ def test_password_and_restore(tmp_path):
         load(tmp_path / "zu.pdf")
     back = engine.restore([load(TESTDATEN / "07_rechnung.pdf")], Project("p"), tmp_path / "z")
     assert "nicht zurückübersetzen" in back[0].error and back[0].target is None
+
+
+@pytest.mark.parametrize("mark", ["-", "\u00ad", "\u2010"])
+def test_hyphenation_across_blocks(tmp_path, mark):
+    """Manche PDFs machen aus jeder Zeile einen eigenen Block: "Bewilli-" darf kein Name werden."""
+    page_lines = ["Sehr geehrte Frau Seiden" + mark, "sticker, die Stadt erteilt die Bewilli" + mark, "gung. Kosten der Kranken-", "und Pflegeversicherung trägt das Amt."]
+    from pseudo_app import pdf
+    blocks, y = [], 100
+    for text in page_lines:
+        blocks.append([pdf._Line([(c, pymupdf.Rect(50 + 6 * i, y, 56 + 6 * i, y + 11)) for i, c in enumerate(text)])])
+        y += 26
+    out = []
+    pdf._Group(blocks, 595).emit("Seite 1", out)
+    text = "\n".join(b.text for b in out)
+    assert "Seidensticker, die" in text and "Bewilligung." in text and "Kranken-" in text
+    assert all(len(b.text) == len(b.boxes) for b in out)

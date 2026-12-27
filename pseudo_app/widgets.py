@@ -587,24 +587,12 @@ class NewProjectDialog(Dialog):
         self.name = QLineEdit(placeholderText="z. B. Geschäft1 oder Privat")
         self.pw1 = QLineEdit(echoMode=QLineEdit.EchoMode.Password, placeholderText="mindestens 8 Zeichen")
         self.pw2 = QLineEdit(echoMode=QLineEdit.EchoMode.Password)
-        self.style_box = style_combo()
-        self.address_box = address_combo()
-        self.profile_box = QComboBox()
-        self.profile_box.addItem("Ohne Profil", "")
-        for p in profiles.load():
-            self.profile_box.addItem(p.name, p.id)
-            self.profile_box.setItemData(self.profile_box.count() - 1, p.settings.summary(), Qt.ItemDataRole.ToolTipRole)
-        self.profile_box.currentIndexChanged.connect(lambda _: self._profile_chosen())
         self.error = label("", "warntext")
         self.error.hide()
         form = QFormLayout()
         form.setSpacing(12)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        fields = [("Projektname", self.name), ("Passwort", self.pw1), ("Passwort wiederholen", self.pw2),
-                  ("Pseudonyme", self.style_box), ("Adressen", self.address_box)]
-        if self.profile_box.count() > 1:
-            fields.insert(3, ("Profil", self.profile_box))
-        for text, field in fields:
+        for text, field in (("Projektname", self.name), ("Passwort", self.pw1), ("Passwort wiederholen", self.pw2)):
             caption = label(text, wrap=False)
             caption.setMinimumHeight(42)
             caption.setBuddy(field)
@@ -612,22 +600,9 @@ class NewProjectDialog(Dialog):
         self.box.addLayout(form)
         self.box.addWidget(label("Bewahre das Passwort sicher auf. Ohne Passwort lassen sich die echten Namen "
                                  "nicht wiederherstellen, auch nicht vom Entwickler.", "warn"))
-        self.note = label("", "small")
-        self.box.addWidget(self.note)
-        self._profile_chosen()
+        self.box.addWidget(label("Was ersetzt wird, stellst du danach unter „Optionen“ ein.", "small"))
         self.box.addWidget(self.error)
         self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Anlegen", self.check, True)))
-
-    def _profile_chosen(self) -> None:
-        """Das Profil legt alles fest, die einzelnen Felder zeigen es nur an."""
-        profile = profiles.get(self.profile_box.currentData())
-        for box in (self.style_box, self.address_box):
-            box.setEnabled(profile is None)
-        self.note.setText(profile.settings.summary() if profile else
-                          "Geburtsdaten, Telefon- und Versichertennummern stellst du später unter „Optionen“ ein.")
-        if profile:
-            self.style_box.setCurrentIndex(self.style_box.findData(profile.settings.style))
-            self.address_box.setCurrentIndex(self.address_box.findData(profile.settings.address_mode))
 
     def check(self) -> None:
         name = self.name.text().strip()

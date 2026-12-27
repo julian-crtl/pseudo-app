@@ -463,12 +463,7 @@ class MainWindow(QMainWindow):
     def new_project(self) -> None:
         dialog = NewProjectDialog(self)
         if dialog.exec():
-            self.store = ProjectStore.create(dialog.name.text().strip(), dialog.pw1.text(),
-                                             dialog.style_box.currentData())
-            self.store.project.address_mode = dialog.address_box.currentData()
-            if profile := profiles.get(dialog.profile_box.currentData()):
-                profile.settings.apply(self.store.project)
-                self.store.project.profile = profile.id
+            self.store = ProjectStore.create(dialog.name.text().strip(), dialog.pw1.text())
             self._save_list()
             self.show_files()
 
@@ -1931,6 +1926,8 @@ class MainWindow(QMainWindow):
             out.append(("Eigene Angaben: Hinweis", "Ohne großes Sprachmodell wurden nur beschriftete Werte, passende Spalten und Werte wie in den Beispielen gefunden."))
         elif self.scan.own_unread:
             out.append(("Eigene Angaben: Hinweis", f"Die Zeit reichte nicht für alles: {self.scan.own_unread} Textabschnitte hat das große Sprachmodell nicht gelesen."))
+        if self.scan.unread and assistant.ready():
+            out.append(("Kontrolllesung: Hinweis", f"Die Zeit reichte nicht für alles: {self.scan.unread} Textabschnitte hat das große Sprachmodell nicht noch einmal gelesen."))
         doubt = [s.raw for s in self.scan.suggestions if s.accepted]
         names = " | ".join(self.scan.firms_in_text()).casefold()
         rest = self.scan.firms_left()
@@ -2003,6 +2000,7 @@ def make_app() -> QApplication:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     theme.apply(app)
+    app.setWindowIcon(theme.logo())
     return app
 
 

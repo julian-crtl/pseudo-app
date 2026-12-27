@@ -69,6 +69,17 @@ _OWN_COLUMNS = """Du bekommst Spalten einer Tabelle mit Beispielwerten. Welche d
 genau passt."""
 
 
+_READ = """Du liest einen Text für den Datenschutz. Schreibe alle Namen und Anschriften heraus, wörtlich und vollständig wie im Text:
+menschen: jeder Mensch, auch nur Vorname oder Nachname, ohne Anrede und Titel
+firmen: Betriebe, Praxen, Vereine mit eigenem Namen, immer der ganze Name mit allen Zusätzen, zum Beispiel "Huber Bau GmbH", auch wenn ein Nachname darin steht
+anschriften: Straße mit Hausnummer, Postleitzahl und Ort zusammen
+Keine Marken, Medikamente, Behörden, Krankheiten, Rollen und gewöhnlichen Wörter. Durch Zeilenumbruch getrennte Wörter wie "Bewilli- gung" sind keine Namen.
+Was nicht vorkommt, bleibt eine leere Liste."""
+PEOPLE, FIRMS, PLACES = "menschen", "firmen", "anschriften"
+_READ_FORM = {"type": "object", "properties": {k: {"type": "array", "maxItems": 25, "items": {"type": "string", "maxLength": 120}} for k in (PEOPLE, FIRMS, PLACES)},
+              "required": [PEOPLE, FIRMS, PLACES], "additionalProperties": False}
+
+
 def _starting(status) -> None:
     if getattr(assistant, "process", True) is None and assistant.available():
         status("Das große Sprachmodell wird gestartet, das kann eine Minute dauern …")
@@ -171,7 +182,7 @@ def _decide(col: Column, guess: str | None, values: list[str], people: list[tupl
 def judge(files, project, status=lambda text: None) -> None:
     """Arten aller Spalten festlegen, die nicht schon bekannt sind."""
     tables = [(f, t) for f in files for t in f.tables]
-    firms = project.company_mode not in (companies.KEEP, companies.AS_PERSON)
+    firms_wanted = project.company_mode not in (companies.KEEP, companies.AS_PERSON)
     if tables:
         _starting(status)
     for number, (file, table) in enumerate(tables, 1):
@@ -191,7 +202,7 @@ def judge(files, project, status=lambda text: None) -> None:
                 continue
             break
         for col, values, people in todo:
-            kind, col.ask = _decide(col, answers.get(col.index), values, people, firms)
+            kind, col.ask = _decide(col, answers.get(col.index), values, people, firms_wanted)
             col.judged = True
             if kind != col.kind and not (kind == FULL and col.kind == SWAPPED):
                 table.set_kind(col, kind)
@@ -200,6 +211,8 @@ def judge(files, project, status=lambda text: None) -> None:
             elif not col.sure:
                 col.sure, col.note = True, ""
         own_columns(table, project, status)
+        if firms_wanted:
+            _firms_among_names(table, status)
 
 
 def groups(names: list[str], status=lambda text: None) -> dict[str, str]:
@@ -270,6 +283,42 @@ def firms(places: dict[str, list[str]], status=lambda text: None) -> dict[str, b
                                {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}, 30 + 8 * len(part))
         out |= {name: answer[f"n{n}"] in ("firma", "einrichtung") for n, name in enumerate(part, 1) if answer and answer.get(f"n{n}") in _KIND}
     return out
+
+
+def reread(texts: list[str], status=lambda text: None) -> tuple[dict[str, dict[str, list[str]]], int]:
+    """Kontrolllesung: Das große Modell nennt selbst alle Menschen, Firmen und Anschriften. ({Abschnitt: Funde}, nicht gelesene Abschnitte)."""
+    passages, out = own_passages(texts), {}
+    if passages:
+        _starting(status)
+    for number, passage in enumerate(passages, 1):
+        if not assistant.available():
+            break
+        status(f"Kontrolllesung: Abschnitt {number} von {len(passages)}")
+        if answer := assistant.ask(_READ, "Text:\n" + passage, _READ_FORM, 900):
+            found = out[passage] = {k: [v.strip() for v in answer.get(k, []) if isinstance(v, str) and v.strip() and v.strip() in passage] for k in (PEOPLE, FIRMS, PLACES)}
+            for i, name in enumerate(found[FIRMS]):
+                name = re.sub(r"^(?:Firma|Fa\.?)\s+", "", name)
+                head, _, rest = name.partition(",")             # "Meier Immobilien, Inh. Klaus Meier"
+                found[FIRMS][i] = head if any(p in rest for p in found[PEOPLE]) else name
+    return out, len(passages) - len(out)
+
+
+def meaning(passage: str) -> str:
+    """Einzelne Nachfrage zu einer mit » « markierten Stelle: "mensch", "firma" oder "sache". Ohne Antwort im Zweifel ein Mensch."""
+    answer = assistant.ask(_AGAIN, passage, _AGAIN_FORM, 90) if assistant.available() else None
+    return (answer or {}).get("art", "mensch")
+
+
+def _firms_among_names(table: Table, status) -> None:
+    """ "Fischer Umzüge" in einer Namensspalte: Einträge ohne bekannten Vornamen einzeln beurteilen."""
+    names = {}
+    for col in table.columns:
+        if col.kind in (FULL, SWAPPED) and not table.bank:
+            for v in _values(table, col):
+                if len(v.split()) > 1 and "," not in v and not companies.is_company(v) and not like_person(v) \
+                        and not any(first_name_gender(w) is not None for w in re.findall(r"[^\W\d_]+", v)):
+                    names.setdefault(v, [f"Eintrag in der Spalte „{_short(col.header, 30)}“: »{v}«"])
+    table.firms = {name for name, yes in firms(dict(list(names.items())[:200]), status).items() if yes}
 
 
 def _described(fields: list[custom.Field]) -> str:

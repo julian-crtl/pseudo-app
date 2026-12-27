@@ -133,6 +133,24 @@ def _table_lines(lines: list[_Line]) -> dict[int, tuple[str, str | None]]:
     return out
 
 
+_HYPHEN = re.compile(r"[^\W\d_][-\u00ad\u2010\u2011¬]$")        # Trennstrich am Zeilenende, auch weicher und geschützter
+_PAUSE = re.compile(r"(?:und|oder|bzw|sowie|bis)\b")               # "Kranken- und Pflegeversicherung"
+
+
+def _hyphenated(blocks: list[list[_Line]], special: dict) -> list[list[_Line]]:
+    """Manche PDFs machen aus jeder Zeile einen eigenen Block: getrennte Wörter wieder zusammenführen."""
+    out: list[list[_Line]] = []
+    for lines in blocks:
+        last, first = out[-1][-1] if out else None, lines[0]
+        if last and _HYPHEN.search(last.text) and first.text[0].islower() and not _PAUSE.match(first.text) and last.angle == first.angle \
+                and last.id not in special and first.id not in special and not last.same_row(first) \
+                and (last.angle or 0 <= first.rect.y0 - last.rect.y0 < 3.5 * last.rect.height or first.rect.y0 < last.rect.y0):     # nächste Zeile oder nächste Textspalte
+            out[-1] = out[-1] + lines
+        else:
+            out.append(lines)
+    return out
+
+
 def _join(lines: list[_Line], page_width: float) -> tuple[str, list]:
     """Zeilen zu Fließtext verbinden. Umbrüche mitten im Satz werden zu Leerzeichen."""
     right = max(l.rect.x1 for l in lines)
@@ -146,9 +164,9 @@ def _join(lines: list[_Line], page_width: float) -> tuple[str, list]:
             wrapped = wide and right - before.rect.x1 < word_width + 0.3 * line.rect.height
             if before.same_row(line):
                 gap = "\t"
-            elif re.search(r"[^\W\d_]-$", text) and line.text[0].islower():
+            elif _HYPHEN.search(text) and line.text[0].islower() and not _PAUSE.match(line.text):
                 gap, text, boxes = "", text[:-1], boxes[:-1]        # "Hoff-" + "mann"
-            elif wrapped and re.search(r"[^\W\d_]-$", text):
+            elif wrapped and _HYPHEN.search(text):
                 gap = ""                                            # "Müller-" + "Schmidt"
             else:
                 gap = " " if wrapped else "\n"
@@ -226,7 +244,7 @@ class _Group:
     def emit(self, part: str, out: list[Block]) -> None:
         """Zeilen zu Absätzen verbinden; Namenszellen von Tabellen bleiben einzeln."""
         special = _table_lines([l for b in self.blocks for l in b if not l.angle])
-        for lines in self.blocks:
+        for lines in _hyphenated(self.blocks, special):
             for is_cell, run in itertools.groupby(lines, key=lambda l: l.id in special):
                 run = list(run)
                 for piece in ([l] for l in run) if is_cell else (run,):

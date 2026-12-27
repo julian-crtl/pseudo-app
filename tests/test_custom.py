@@ -94,6 +94,8 @@ class Stub:
     def ask(self, system, user, schema, tokens=400):
         fields = schema["properties"]
         self.asked.append(user)
+        if "menschen" in fields:                                # Kontrolllesung, siehe test_reread.py
+            return None
         if "funde" in fields:
             text = user.split("Text:\n")[1]
             names = fields["funde"]["items"]["properties"]["art"]["enum"]

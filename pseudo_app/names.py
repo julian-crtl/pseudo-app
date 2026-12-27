@@ -275,3 +275,33 @@ def apply_spans(text: str, spans: list[tuple[int, int, str]]) -> str:
         out += [text[pos:start], new]
         pos = end
     return "".join(out) + text[pos:]
+
+
+# ---- Feste Werte im Text -------------------------------------------------
+RUN = re.compile(r"[^\W_]+")
+
+
+def key(value: str) -> str:
+    """"MS-XY 443" und "MS XY 443" sind dasselbe."""
+    return "".join(RUN.findall(value)).casefold()
+
+
+def find_known(text: str, known: dict[str, object], longest: int) -> list[tuple[int, int, str]]:
+    """Bekannte Werte (Schlüssel aus key()) im Text: [(Anfang, Ende, Schlüssel)], der längste gewinnt."""
+    runs = [m.span() for m in RUN.finditer(text)]
+    out, i = [], 0
+    while i < len(runs):
+        joined, best = "", None
+        for j in range(i, min(len(runs), i + longest)):
+            if j > i and (runs[j][0] - runs[j - 1][1] > 3 or "_" in text[runs[j - 1][1]:runs[j][0]]):
+                break
+            joined += text[slice(*runs[j])].casefold()
+            if joined in known and text[runs[j][1]:runs[j][1] + 1] != "_" and text[max(0, runs[i][0] - 1):runs[i][0]] != "_":
+                best = j
+        if best is None:
+            i += 1
+        else:
+            start, end = runs[i][0], runs[best][1]
+            out.append((start, end, "".join(RUN.findall(text[start:end])).casefold()))
+            i = best + 1
+    return out

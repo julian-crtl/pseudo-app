@@ -272,7 +272,7 @@ class DetailBook:
             for name, d in self.entries.items():
                 if d.kind in self.fields:
                     self._known.setdefault(d.key, name)
-            self._longest = max((len(custom._RUN.findall(self.entries[n].value)) for n in self._known.values()), default=0) + 2
+            self._longest = max((len(custom.RUN.findall(self.entries[n].value)) for n in self._known.values()), default=0) + 2
         return [(s, e, name) for s, e, key in custom.find_known(text, self._known, self._longest)
                 if (name := self._known[key]) not in self.skipped and (custom.spreads(key) or text in self.places.get(name, ()))]
 

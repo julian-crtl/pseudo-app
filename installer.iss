@@ -17,6 +17,8 @@ OutputBaseFilename=Pseudonymisierer-Setup
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=logo.ico
+UninstallDisplayIcon={app}\Pseudonymisierer.exe
 
 [Languages]
 Name: "de"; MessagesFile: "compiler:Languages\German.isl"
