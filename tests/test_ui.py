@@ -674,3 +674,56 @@ def test_company_column_in_the_interface(window, tmp_path):
     wait_for(app, lambda: review() and codes().get("Peter Osterloh") == "Person_001")
     choose("Peter Osterloh", "Handwerker")
     wait_for(app, lambda: review() and codes().get("Peter Osterloh") == "Handwerker_001")
+
+
+def test_own_fields(window, tmp_path):
+    """Eigene Angabe anlegen, Datei verarbeiten, auf der Ergebnisseite sehen, was gefunden wurde."""
+    app, w = window
+    from pseudo_app import address
+    from pseudo_app.custom import Field
+    from pseudo_app.project import ProjectStore
+    path = tmp_path / "kunden.csv"
+    path.write_text("Name;Kunden-Nr.;Notiz\nMax Aichinger;K-44812;ruhig\nEva Lang;K-44813;eilig\n", "utf-8")
+    w.store = ProjectStore.create("Eigene", "geheim123")
+    seen = {}
+
+    def fields():
+        d = QApplication.activeModalWidget()
+        name, _, _ = (d.table.cellWidget(0, c).layout().itemAt(0).widget() for c in range(3))
+        name.setText("Kundennummer")
+        d.add(Field("kundennummer"))
+        d._done()
+        seen["twice"] = d.isVisible() and "doppelt" in d.error.text()
+        d._remove(d.table.cellWidget(1, 3).layout().itemAt(0).widget())
+        d.add(Field("Beruf", "Lehrer", address.BLACK))
+        shot(d, "30_eigene_angaben")
+        d._done()
+
+    def options():
+        d = QApplication.activeModalWidget()
+        QTimer.singleShot(50, fields)
+        d.custom_button.click()
+        seen["button"], seen["height"] = d.custom_button.text(), d.sizeHint().height()
+        shot(d, "31_optionen_eigene")
+        d.accept()
+
+    QTimer.singleShot(50, options)
+    w.edit_options()
+    assert seen["twice"] and seen["button"].startswith("Kundennummer, Beruf") and seen["height"] < 540
+    assert w.store.project.custom == [Field("Kundennummer"), Field("Beruf", "Lehrer", address.BLACK)]
+    assert "Kundennummer pseudonymisieren" in w.option_button.toolTip()
+    w.files = [ui.engine.load(path, Path(path.name), w.store.project)]
+    w.show_columns()
+    assert [w.kind_boxes[id(c)].currentText() for c in w.files[0].tables[0].columns] == ["Ganzer Name", "Kundennummer", "Kein Name"]
+    w.show_files()
+    w.add_paths([path])
+    w._set_folder("target", str(tmp_path / "aus"))
+    (tmp_path / "aus").mkdir()
+    w.analyze()
+    wait_for(app, lambda: ui.PAGES[w.stack.currentIndex()] == "result")
+    shown = dict(w._decisions())
+    assert shown["Eigene Angabe „Kundennummer“"] == "K-44812 = Kundennummer_001, K-44813 = Kundennummer_002"
+    assert shown["Eigene Angabe „Beruf“"] == "nichts gefunden"
+    text = next((tmp_path / "aus").rglob("*.csv")).read_text("utf-8")
+    assert "K-448" not in text and "Kundennummer_002;eilig" in text
+    shot(w, "32_ergebnis_eigene")

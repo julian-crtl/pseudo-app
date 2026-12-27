@@ -1,6 +1,7 @@
 """Bausteine der Oberfläche: Knöpfe, Dialoge, Ablagefläche, PDF-Seite."""
 from __future__ import annotations
 
+import copy
 import re
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
     QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
-from . import address, companies, details, engine, history, pdf, profiles, theme
+from . import address, companies, custom, details, engine, history, pdf, profiles, theme
 from .profiles import Settings
 from .project import STYLE_CODE, STYLE_FAKE, list_projects
 
@@ -242,18 +243,28 @@ class OptionsDialog(Dialog):
         self.company_box, self.rules = company_combo(), rules
         self.detail_boxes = {kind: mode_combo(f"{details.PREFIX[kind]}_001") for kind in details.KINDS}
         self.detail_boxes[details.BIRTH].insertItem(2, "Nur das Jahr behalten (1951)", details.YEAR)
+        self.box.setSpacing(10)                     # alles muss auf kleine Laptops passen
+        self.box.setContentsMargins(26, 18, 26, 18)
         form = QFormLayout()
-        form.setSpacing(6)
+        form.setSpacing(4)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         rows = [("Name des Profils", self.name_edit)] if name is not None else []
         rows += [("Namen ersetzen durch", self.style_box), ("Firmen", self.company_box), ("Adressen", self.address_box)]
         for text, field in rows + [(details.TITLES[k], box) for k, box in self.detail_boxes.items()]:
-            field.setObjectName("compact")          # sechs Zeilen müssen auf kleine Laptops passen
+            field.setObjectName("compact")
             caption = label(text, "strong", wrap=False)
             caption.setMinimumHeight(36)
             caption.setBuddy(field)
             form.addRow(caption, field)
         self.box.addLayout(form)
+        self.custom = copy.deepcopy(settings.custom)
+        self.custom_button = button("", self.edit_custom)
+        self.custom_button.setObjectName("compact")
+        self.custom_button.setFixedHeight(36)
+        self.custom_button.setAccessibleName("Eigene Angaben bearbeiten")
+        caption = label("Eigene Angaben", "strong", wrap=False)
+        caption.setMinimumHeight(36)
+        form.addRow(caption, self.custom_button)
         self.meta_box = QCheckBox("Metadaten vollständig entfernen")
         self.meta_box.setToolTip("Titel, Schlagwörter, Erstell- und Bearbeitungszeiten, eigene Eigenschaften,\n"
                                  "Aufnahmeort und -datum eingefügter Fotos. Autor und Firma werden immer entfernt.")
@@ -284,7 +295,20 @@ class OptionsDialog(Dialog):
             self.rules = dialog.rules()
             self._count_rules()
 
+    def _show_custom(self) -> None:
+        names = ", ".join(f.name for f in self.custom)
+        self.custom_button.setText((names if len(names) < 50 else f"{len(self.custom)} Angaben") + " …" if names else "Hinzufügen, z. B. Kundennummer …")
+        self.custom_button.setToolTip(names)
+
+    def edit_custom(self) -> None:
+        dialog = CustomDialog(self, self.custom)
+        if dialog.exec():
+            self.custom = dialog.fields()
+            self._show_custom()
+
     def show_settings(self, settings: Settings) -> None:
+        self.custom = copy.deepcopy(settings.custom)
+        self._show_custom()
         self.company_box.setCurrentIndex(self.company_box.findData(settings.companies))
         self.style_box.setCurrentIndex(self.style_box.findData(settings.style))
         self.address_box.setCurrentIndex(self.address_box.findData(settings.address_mode))
@@ -295,7 +319,7 @@ class OptionsDialog(Dialog):
     def settings(self) -> Settings:
         return Settings(self.style_box.currentData(), self.address_box.currentData(),
                         *(self.detail_boxes[k].currentData() for k in details.KINDS), self.meta_box.isChecked(),
-                        self.company_box.currentData())
+                        self.company_box.currentData(), self.custom)
 
     def _save_profile(self) -> None:
         try:
@@ -317,6 +341,71 @@ class OptionsDialog(Dialog):
         saved = profiles.save(dialog.edit.text(), self.settings(), old.id if old else "")
         self.profile_id = saved.id
         self.profile_button.setText(f"Gespeichert als „{saved.name}“")
+
+
+class CustomDialog(Dialog):
+    """Eigene Angaben: was außerdem gesucht und ersetzt werden soll."""
+
+    def __init__(self, parent, fields: list[custom.Field]):
+        super().__init__(parent, "Eigene Angaben", 800)
+        self.box.addWidget(label("Was soll die App zusätzlich ersetzen? Zum Beispiel Kundennummer, Autokennzeichen oder Beruf. Sie sucht danach in "
+                                 "Tabellenspalten und im Text. Beispiele helfen beim Erkennen, mehrere bitte mit Strichpunkt trennen. "
+                                 "Bitte nur erfundene Beispiele eintragen, denn sie werden mit Profilen weitergegeben.", "info"))
+        self.table = make_table(["Bezeichnung", "Beispiele (freiwillig)", "Was tun?", ""], {0: 200, 2: 218, 3: 56}, row_height=50)
+        self.table.setMinimumHeight(230)
+        self.box.addWidget(self.table, 1)
+        self.error = label("", "warntext")
+        self.error.hide()
+        self.box.addWidget(self.error)
+        self.add_button = button("Eigene Angabe hinzufügen", lambda: self.add(custom.Field("")), icon="plus")
+        self.box.addLayout(row(self.add_button, None, button("Abbrechen", self.reject), button("Übernehmen", self._done, True)))
+        for f in fields or [custom.Field("")]:
+            self.add(f)
+
+    def add(self, f: custom.Field) -> None:
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        name = QLineEdit(f.name, placeholderText="z. B. Kundennummer", maxLength=40)
+        examples = QLineEdit(f.examples, placeholderText="z. B. K-12345; K-99887", maxLength=200)
+        mode = QComboBox()
+        mode.addItem("Pseudonymisieren", address.CODE)
+        mode.addItem("Schwärzen", address.BLACK)
+        mode.setCurrentIndex(mode.findData(f.mode))
+        remove = button("", lambda: self._remove(remove), icon="schliessen", quiet=True)
+        remove.setToolTip("Angabe löschen")
+        remove.setAccessibleName("Angabe löschen")
+        for c, widget in enumerate((name, examples, mode, remove)):
+            widget.setObjectName("quiet" if c == 3 else "compact")
+            holder = QWidget()
+            holder.setObjectName("clear")
+            box = QHBoxLayout(holder)
+            box.setContentsMargins(0, 0, 10 if c < 3 else 0, 0)
+            box.addWidget(widget)
+            self.table.setCellWidget(r, c, holder)
+        self.add_button.setEnabled(self.table.rowCount() < custom.MAX_FIELDS)
+        name.setFocus()
+
+    def _remove(self, widget: QWidget) -> None:
+        self.table.removeRow(self.table.indexAt(widget.parentWidget().pos()).row())
+        self.add_button.setEnabled(True)
+
+    def fields(self) -> list[custom.Field]:
+        out = []
+        for r in range(self.table.rowCount()):
+            name, examples, mode = (self.table.cellWidget(r, c).layout().itemAt(0).widget() for c in range(3))
+            if name.text().strip():
+                out.append(custom.Field(name.text().strip(), examples.text().strip(), mode.currentData()))
+        return out
+
+    def _done(self) -> None:
+        fields = self.fields()
+        bad = next((f.name for f in fields if not any(c.isalpha() for c in f.name)), None)
+        twice = next((f.name for i, f in enumerate(fields) if f.kind.casefold() in {g.kind.casefold() for g in fields[:i]}), None)
+        if bad or twice:
+            self.error.setText(f"„{bad}“ ist keine Bezeichnung. Bitte ein Wort eingeben." if bad else f"„{twice}“ steht doppelt in der Liste.")
+            self.error.show()
+        else:
+            self.accept()
 
 
 class RulesDialog(Dialog):

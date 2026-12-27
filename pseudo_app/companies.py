@@ -285,6 +285,8 @@ class CompanyBook:
 
     def _create(self, name: str, key: str, group: str) -> Company:
         number = max((c.number for c in self.project.companies if c.group == group), default=0) + 1
+        while any(d.code == f"{group}_{number:03d}" for d in self.project.details if d.kind.startswith("eigen:")):
+            number += 1
         entry = Company(group, number, name, key)
         self.project.companies.append(entry)
         self.entries[key] = entry

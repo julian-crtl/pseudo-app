@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from openpyxl.utils import get_column_letter
 
-from . import address, companies, details, docx, history, nameorder, pdf, tables, word_convert, xlsx_rewrite
+from . import address, companies, custom, details, docx, history, nameorder, pdf, tables, word_convert, xlsx_rewrite
 from .blocks import PURPOSE, Block, Span
 from .lexicon import SURNAMES, first_name_gender
 from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, parse_name, split_people, words
@@ -197,6 +197,7 @@ def load(path: Path, relative: Path, project: Project, status=lambda text: None)
         raise FileProblem("Die Datei konnte nicht gelesen werden. Ist sie beschädigt?") from e
     for table in source.tables:
         table.detect(project.column_rules)
+        custom.assign(table, project.custom)
     return source
 
 
@@ -229,6 +230,8 @@ class Scan:
         self.cells: list[CellHit] = []
         self.hits: list[tuple[SourceFile, Hit]] = []
         self.suggestions: list[Suggestion] = list(before.suggestions) if before else []
+        self.own_hits: dict[tuple[str, str, str], None] = dict(before.own_hits) if before else {}   # eigene Angaben vom Sprachmodell: (Art, Wert, Text)
+        self.own_unread = before.own_unread if before else 0        # Abschnitte, für die dabei die Zeit fehlte
         self.terms: list[str] = []              # medizinische Fachbegriffe, bleiben stehen
         self.extra: list[str] = list(before.extra) if before else []
         self.company_cells: list[CompanyCell] = []
@@ -522,6 +525,19 @@ class Scan:
                     and book.group_for(hit.raw) == companies.OTHER:
                 names[hit.raw] += 1
         self.groups |= assist.groups([n for n, _ in names.most_common()], status)
+        self._ask_own(status)
+
+    def _ask_own(self, status) -> None:
+        """Eigene Angaben des Nutzers im Fließtext suchen lassen."""
+        if not self.project.custom:
+            return
+        from . import assist
+        texts = list(dict.fromkeys(b.text for f in self.documents for b in (f.blocks if f.blocks is not None else [c.block for c in f.cell_blocks])))
+        found, self.own_unread = assist.own_texts(texts, self.project.custom, status)
+        for field, value, passage in found:
+            for text in texts:
+                if (text in passage or passage in text) and value in text and not self._is_code(value):
+                    self.own_hits[field.kind, value, text] = None
 
     def resolver(self, assume: bool = False) -> Resolver:
         """Schließt die Suche ab: angenommene Funde werden zu Namensangaben."""
@@ -559,6 +575,9 @@ class Scan:
             if cell.mode == companies.GROUPS:
                 self.firms.learn(cell.name, cell.category, self.groups.get(cell.name, ""))
         self._find_firms(chosen_firms)
+        for kind, value, text in self.own_hits:
+            if kind in self.details.fields:
+                self.details.learn_custom(kind, value, text)
         if project.address_mode != address.KEEP or self.details.on or self.firms.rules_on:
             self._learn_other()
         return resolver
@@ -713,9 +732,18 @@ def row_address(table: Table, r: int, book: address.Book, learn: bool = False) -
 def row_details(table: Table, r: int, book: details.DetailBook, learn: bool = False) -> dict[tuple[int, int], str]:
     """Geburtsdaten, Telefon- und Versichertennummern einer Tabellenzeile."""
     out: dict[tuple[int, int], str] = {}
-    gone = table.removed
+    gone, own = table.removed, {c.index: c.kind for c in table.columns if custom.is_custom(c.kind)}
     for c, value in enumerate(table.rows[r]):
         kind = table.detail_cols.get(c)
+        if c in own and value is not None:                              # Spalte mit einer eigenen Angabe: jeder Eintrag
+            shown = tables.iso_date(value) if not isinstance(value, (str, int, float)) else (table.shown(r, c) or "").strip()
+            key = custom.key(shown)
+            if key and not Project.is_code(shown) and not (is_placeholder(shown) and not any(x.isdigit() for x in shown)):
+                if learn:
+                    book.learn(own[c], shown, key)
+                elif new := book.replacement(own[c], key):
+                    out[(r, c)] = new
+            continue
         if value is None or not book.on or c in gone:
             continue
         if iso := tables.iso_date(value) if not isinstance(value, str) else "":

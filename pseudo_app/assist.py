@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from . import companies, ner
+from . import companies, custom, details, ner
 from .companies import like_person
 from .lexicon import first_name_gender
 from .llm import assistant
@@ -53,6 +53,20 @@ marke: Hersteller oder Marke eines Geräts, Fahrzeugs, Möbels oder Medikaments,
 allgemein: kein Eigenname, sondern ein gewöhnliches Wort, eine Abteilung, Rolle, Überschrift oder ein Fachbegriff aus Recht,
 Wirtschaft und Medizin, zum Beispiel Apotheke, Klinik für Kardiologie, Share Deal"""
 _KIND = ["firma", "einrichtung", "behoerde", "marke", "allgemein"]
+
+
+_OWN = """Du liest einen Text Satz für Satz und sammelst alle Stellen, die eine der gesuchten Angaben enthalten, damit sie für den Datenschutz ersetzt
+werden können. Gib jede Stelle in der Reihenfolge des Textes zurück: "stelle" wörtlich wie im Text und ohne Beschriftung (aus "Nr. A-17" wird
+"A-17"), dazu die passende "art". Achte auf jede Person und jeden Satz, auch auf Nebensätze und frühere Zeiten. Ist die Angabe nur umschrieben
+("er reitet gern"), nimm das entscheidende Wort. Ähnlich aussehende Nummern und Werte gehören nicht dazu."""
+_OWN_FIRST = """
+Entscheide zuerst bei "vorhanden", ob überhaupt eine der Angaben vorkommt. Wenn nicht, bleibt die Liste leer."""
+_OWN_CHECK = """In einem Text ist eine Stelle mit » « markiert. Beschreibe zuerst in höchstens zehn Wörtern, was die markierte Stelle dort bedeutet.
+Antworte dann mit ja, wenn sie die genannte Art von Angabe ist, sonst mit nein."""
+_OWN_CHECK_FORM = {"type": "object", "properties": {"was": {"type": "string", "maxLength": 100}, "passt": {"type": "string", "enum": ["ja", "nein"]}},
+                   "required": ["was", "passt"], "additionalProperties": False}
+_OWN_COLUMNS = """Du bekommst Spalten einer Tabelle mit Beispielwerten. Welche der genannten Angaben enthält jede Spalte? Wähle "nichts", wenn keine
+genau passt."""
 
 
 def _starting(status) -> None:
@@ -167,12 +181,13 @@ def judge(files, project, status=lambda text: None) -> None:
             special = set(table.detail_cols) | set(table.address_cols.values())
             todo = []
             for col in table.columns:
-                values = [] if col.remembered or col.index in special or table.bank and col.kind != NONE else _values(table, col)[:LOOK]
+                values = [] if col.remembered or custom.is_custom(col.kind) or col.index in special or table.bank and col.kind != NONE else _values(table, col)[:LOOK]
                 if values and any(sum(c.isalpha() for c in v) > 1 for v in values):
                     todo.append((col, values, _people(values)))
             answers, header = _ask_model(name, table, [(c, _samples(v, p)) for c, v, p in todo]) if todo and assistant.available() else ({}, False)
             if header and attempt == 0:                 # Titel, die keine Regel kennt: noch einmal mit Überschrift
                 table.detect(project.column_rules, header_row=0)
+                custom.assign(table, project.custom)
                 continue
             break
         for col, values, people in todo:
@@ -184,6 +199,7 @@ def judge(files, project, status=lambda text: None) -> None:
                 col.sure, col.note = False, col.ask
             elif not col.sure:
                 col.sure, col.note = True, ""
+        own_columns(table, project, status)
 
 
 def groups(names: list[str], status=lambda text: None) -> dict[str, str]:
@@ -254,3 +270,115 @@ def firms(places: dict[str, list[str]], status=lambda text: None) -> dict[str, b
                                {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}, 30 + 8 * len(part))
         out |= {name: answer[f"n{n}"] in ("firma", "einrichtung") for n, name in enumerate(part, 1) if answer and answer.get(f"n{n}") in _KIND}
     return out
+
+
+def _described(fields: list[custom.Field]) -> str:
+    return "\n".join(f"- {f.name}" + (f" (zum Beispiel {', '.join(f.samples[:3])})" if f.samples else "") for f in fields)
+
+
+def own_columns(table: Table, project, status=lambda text: None) -> None:
+    """Spalten, die laut Inhalt eine eigene Angabe enthalten, obwohl der Titel anders heißt."""
+    if not project.custom or not assistant.available():
+        return
+    done = {c.kind for c in table.columns}
+    fields = [f for f in project.custom if f.kind not in done]
+    book = details.DetailBook(project)
+    busy = {c for c, kind in table.detail_cols.items() if book.mode(kind) != details.KEEP} | set(table.purpose_cols) \
+        | {c.index for c in table.columns if c.kind != NONE or c.chosen}
+    todo = []
+    for c in range(max((len(r) for r in table.rows), default=0)):
+        values = list(dict.fromkeys(v.strip() for r in range(table.data_start, min(len(table.rows), 400)) if (v := table.shown(r, c)) and v.strip()))
+        if c not in busy and values and sum(map(len, values)) < 60 * len(values):
+            head = table.rows[table.header_row] if table.header_row >= 0 else []
+            todo.append((c, str(head[c]) if c < len(head) and head[c] is not None else "ohne Titel", values[:: max(1, len(values) // 5)][:5]))
+    if fields and todo:
+        _starting(status)
+    for at in range(0, len(todo) if fields else 0, CHUNK):
+        part = todo[at:at + CHUNK]
+        kind = {"type": "string", "enum": [f.name for f in fields] + ["nichts"]}
+        form = {f"s{c}": kind for c, _, _ in part}
+        answer = assistant.ask(_OWN_COLUMNS, "Angaben:\n" + _described(fields) + "\n\nSpalten:\n" + "\n".join(
+            f"s{c} „{_short(title, 40)}“: " + " | ".join(map(_short, values)) for c, title, values in part),
+            {"type": "object", "properties": form, "required": list(form), "additionalProperties": False}, 40 + 16 * len(part)) or {}
+        for c, _, values in part:
+            field = next((f for f in fields if f.name == answer.get(f"s{c}")), None)
+            if field and sum(custom.possible(field, v) for v in values) > len(values) / 2:
+                custom.set_column(table, c, field)
+
+
+PASSAGE = 600       # so viele Zeichen liest das große Modell bei der Suche nach eigenen Angaben auf einmal
+
+
+def own_passages(texts: list[str]) -> list[str]:
+    """Absätze zu handlichen Abschnitten verbinden, lange an Satzenden teilen."""
+    pieces = []
+    for text in dict.fromkeys(texts):
+        while len(text) > 2 * PASSAGE:
+            cut = max(text.rfind(mark, PASSAGE // 2, PASSAGE * 3 // 2) for mark in (". ", "\n", "; "))
+            cut = cut + 1 if cut > 0 else max(text.rfind(" ", PASSAGE // 2, PASSAGE * 3 // 2), 0) or PASSAGE
+            pieces.append(text[:cut])
+            text = text[cut:]
+        pieces.append(text)
+    out = []
+    for piece in pieces:
+        if sum(c.isalnum() for c in piece) < 3:
+            continue
+        if out and len(out[-1]) + len(piece) < PASSAGE:
+            out[-1] += "\n" + piece
+        else:
+            out.append(piece)
+    return out
+
+
+def own_texts(texts: list[str], fields: list[custom.Field], status=lambda text: None) -> tuple[list[tuple[custom.Field, str, str]], int]:
+    """Eigene Angaben im Fließtext: ([(Angabe, Fundstelle, Abschnitt)], Zahl der nicht gelesenen Abschnitte)."""
+    passages, found, verdicts, unread = own_passages(texts), [], {}, 0
+    if passages and assistant.available():
+        _starting(status)
+        assistant.extend()
+    # Nummern lassen sich gemeinsam suchen; "Beruf" und "Hobby" findet das Modell einzeln zuverlässiger
+    together = [f for f in fields if f.numeric]
+    rounds = ([together] if together else []) + [[f] for f in fields if not f.numeric]
+    for number, passage in enumerate(passages, 1):
+        status(f"Eigene Angaben werden gesucht: Abschnitt {number} von {len(passages)}")
+        missed = False
+        for wanted in rounds:
+            if wanted is together and not any(c.isdigit() for c in passage):
+                continue
+            hits = _own_hits(passage, wanted)
+            missed = missed or hits is None
+            labelled = {(kind, passage[a:b]) for a, b, kind in custom.find(passage, wanted)} if hits else set()
+            for field, value in hits or ():
+                if custom.odd(field, value) and (field.kind, value) not in verdicts and (field.kind, value) not in labelled:
+                    verdicts[field.kind, value] = _own_fits(field, value, passage)
+                if verdicts.get((field.kind, value), True):
+                    found.append((field, value, passage))
+        unread += missed
+    return found, unread
+
+
+def _own_hits(passage: str, wanted: list[custom.Field]) -> list[tuple[custom.Field, str]] | None:
+    """Fundstellen in einem Abschnitt, None ohne Antwort."""
+    item = {"type": "object", "properties": {"stelle": {"type": "string", "maxLength": 80}, "art": {"type": "string", "enum": [f.name for f in wanted]}},
+            "required": ["stelle", "art"], "additionalProperties": False}
+    first = not any(f.numeric for f in wanted)          # bei Nummern verneint das Modell zu schnell, dafür werden sie nachgeprüft
+    answer = assistant.ask(_OWN + _OWN_FIRST * first, "Gesucht:\n" + _described(wanted) + "\n\nText:\n" + passage,
+                           {"type": "object", "properties": ({"vorhanden": {"type": "boolean"}} if first else {}) | {"funde": {"type": "array", "maxItems": 25, "items": item}},
+                            "required": ["vorhanden"] * first + ["funde"], "additionalProperties": False}, 1200) if assistant.available() else None
+    if answer is None:
+        return None
+    out = []
+    for hit in answer.get("funde", []) if answer.get("vorhanden", True) else ():
+        field = next((f for f in wanted if f.name == hit.get("art")), None)
+        value = custom.trimmed(field, str(hit.get("stelle", ""))) if field else ""
+        if field and value in passage and custom.possible(field, value):
+            out.append((field, value))
+    return out
+
+
+def _own_fits(field: custom.Field, value: str, passage: str) -> bool:
+    """Auffälligen Fund einzeln nachprüfen. Ohne Antwort im Zweifel ersetzen."""
+    at = passage.index(value)
+    marked = passage[max(0, at - 160):at] + f"»{value}«" + passage[at + len(value):at + len(value) + 100]
+    answer = assistant.ask(_OWN_CHECK, f"Art der Angabe: {_described([field])[2:]}\nText: " + marked.replace("\n", " "), _OWN_CHECK_FORM, 90)
+    return (answer or {}).get("passt", "ja") == "ja"

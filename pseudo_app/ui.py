@@ -1039,6 +1039,10 @@ class MainWindow(QMainWindow):
             col.judged, col.ask = False, ""     # gesehen und bestätigt
         self.search_names()
 
+    def _kinds(self) -> list[tuple[str, str]]:
+        """Auswahl für eine Spalte, samt eigenen Angaben."""
+        return KINDS + [(f.kind, f.name) for f in self.store.project.custom]
+
     def show_columns(self) -> None:
         self.tree.clear()
         self.kind_boxes: dict[int, QComboBox] = {}
@@ -1060,7 +1064,7 @@ class MainWindow(QMainWindow):
                     node.addChild(item)
                     combo = QComboBox()
                     combo.setObjectName("cell")
-                    for value, text in KINDS:
+                    for value, text in self._kinds():
                         combo.addItem(text, value)
                     combo.setCurrentIndex(combo.findData(col.kind))
                     combo.currentIndexChanged.connect(
@@ -1140,7 +1144,7 @@ class MainWindow(QMainWindow):
             for table in file.tables:
                 for col in (c for c in table.columns if c.ask):
                     where = file.path.name if file.csv_format else f"{file.path.name}, {table.name}"
-                    points.append(Point(f"Spalte „{col.header}“\n{where}", f"{col.ask}\n{' · '.join(col.examples)}", [(t, k) for k, t in KINDS],
+                    points.append(Point(f"Spalte „{col.header}“\n{where}", f"{col.ask}\n{' · '.join(col.examples)}", [(t, k) for k, t in self._kinds()],
                                         col.kind, lambda kind, table=table, col=col: self._column_answered(table, col, kind), "Spalten"))
         for item in self.scan.suggestions:
             if not item.accepted and not item.settled:
@@ -1506,12 +1510,12 @@ class MainWindow(QMainWindow):
                     item.setForeground(QColor(theme.ACCENT))
                     item.setFont(theme.mono())
                 self.review.setItem(r, c, item)
-        for r, name in enumerate(sorted(more.counts, key=lambda n: (list(details.PREFIX).index(more.entries[n].kind), more.entries[n].number)),
+        for r, name in enumerate(sorted(more.counts, key=lambda n: (details.order(more.entries[n].kind), more.entries[n].number)),
                                  unsure + len(spellings) + len(book.counts)):
             entry = more.entries[name]
             self.review.setItem(r, 0, check_item(name not in more.skipped, f"angabe:{name}"))
             hidden = more.mode(entry.kind) == address.BLACK
-            for c, text in enumerate((entry.value, details.NAMES[entry.kind],
+            for c, text in enumerate((entry.value, details.name_of(entry.kind),
                                       "geschwärzt" if hidden else more.render(name)), 1):
                 item = QTableWidgetItem(text)
                 item.setToolTip(text)
@@ -1906,16 +1910,27 @@ class MainWindow(QMainWindow):
     def _decisions(self) -> list[tuple[str, str]]:
         """Was die App selbst entschieden hat, in Stichworten."""
         out = []
-        names = dict(KINDS)
+        names = dict(self._kinds())
         for file in self.files:
             for table in file.tables:
                 where = file.path.name if file.csv_format else f"{file.path.name}, {table.name}"
-                changed = [f"{c.header} ({names[c.kind]})" for c in table.columns if c.kind != NONE]
+                changed = [f"{c.header} ({names.get(c.kind, c.kind)})" for c in table.columns if c.kind != NONE]
                 stays = [c.header for c in table.columns if c.kind == NONE and c.index not in table.detail_cols
                          and c.index not in table.address_cols.values()]
                 out.append((where, "Ersetzt oder durchsucht: " + (", ".join(changed) or "keine Spalte")))
                 if stays:
                     out.append(("", "Nicht nach Namen durchsucht: " + ", ".join(stays)))
+        more, own = self.scan.details, []
+        for field in self.store.project.custom:
+            values = [d.value if field.mode == address.BLACK else f"{d.value} = {d.code}" for n, d in more.entries.items()
+                      if d.kind == field.kind and n in more.counts and n not in more.skipped]
+            own.append((f"Eigene Angabe „{field.name}“", ", ".join(values[:40]) + (f" und {len(values) - 40} weitere" if len(values) > 40 else "")
+                        if values else "nichts gefunden"))
+        out += own
+        if self.scan.documents and own and not assistant.ready():
+            out.append(("Eigene Angaben: Hinweis", "Ohne großes Sprachmodell wurden nur beschriftete Werte, passende Spalten und Werte wie in den Beispielen gefunden."))
+        elif self.scan.own_unread:
+            out.append(("Eigene Angaben: Hinweis", f"Die Zeit reichte nicht für alles: {self.scan.own_unread} Textabschnitte hat das große Sprachmodell nicht gelesen."))
         doubt = [s.raw for s in self.scan.suggestions if s.accepted]
         names = " | ".join(self.scan.firms_in_text()).casefold()
         rest = self.scan.firms_left()

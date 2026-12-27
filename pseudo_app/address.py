@@ -195,10 +195,11 @@ class Book:
 
     def _invent(self, entry: Address) -> None:
         taken = {k for a in self.entries.values() for k in a.keys} | self._fakes | {fold(n) for n in fakenames.LAST}
+        real = {re.sub(r"\d+", "", street_key(a.street)).strip() for a in self.entries.values()} | {re.sub(r"\d+", "", street_key(entry.street)).strip()}
         while not entry.fake_street:
             street = secrets.choice(fakenames.FRONT) + secrets.choice(("weg", "allee", "gasse", "ring", "pfad", "straße")) \
                 + f" {secrets.randbelow(98) + 1}"
-            if street_key(street) not in taken:
+            if street_key(street) not in taken and re.sub(r"\d+", "", street_key(street)).strip() not in real:
                 entry.fake_street = street
         attempts = 0
         while not entry.fake_city:

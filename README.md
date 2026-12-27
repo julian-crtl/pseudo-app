@@ -74,6 +74,10 @@ Fälschlich geschwärzte Wörter gibt „Kein Name“ in der PDF-Ansicht überal
   prüfen“ auf „Inhalt entfernen“. Kommentar- und Notizspalten in Bankdateien werden weiterhin geleert. Spalten jeder Tabelle lassen sich dort auch durchsuchen oder leeren.
 - Stellt man eine Spalte dort auf „Firma“, bekommt jeder Eintrag ein Firmen-Pseudonym, egal was unter „Optionen“ steht (nur
   „Schwärzen“ gilt auch hier).
+- Eigene Angaben: Unter „Optionen“ lässt sich benennen, was außerdem ersetzt oder geschwärzt werden soll, etwa „Kundennummer“ oder
+  „Beruf“, auf Wunsch mit erfundenen Beispielen. Die App sucht nach passenden Spalten, beschrifteten Werten und Werten, die wie die
+  Beispiele aussehen; das große Sprachmodell liest zusätzlich den Text. Das kann einzelne Stellen übersehen und dauert bei langen
+  Dokumenten spürbar länger. Die Ergebnisseite zeigt je Angabe, was gefunden wurde. Eigene Angaben gehören zum Bearbeitungsprofil.
 - Firmen bekommen Pseudonyme nach Gruppe („Stromanbieter_001“): nach eigenen Regeln, der Kategorie aus der Banksoftware oder
   dem mitgelieferten Firmenverzeichnis samt Stichwörtern. Hält die App einen Menschen für eine Firma oder umgekehrt, lässt
   sich das auf der Seite „Namen prüfen“ ändern; sie merkt es sich als Regel. Eigene Regeln können auch Texte entfernen; sie

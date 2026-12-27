@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from . import address, companies, details, fakenames
 from .address import Address
 from .companies import Company, Rule
+from .custom import Field
 from .details import Detail
 from .history import FileRecord
 from .lexicon import first_name_gender
@@ -80,6 +81,7 @@ class Project:
     rules: list[Rule] = field(default_factory=list)     # eigene Regeln: Gruppen und zu entfernende Texte
     detail_modes: dict[str, str] = field(default_factory=dict)      # Geburtsdaten, Telefon, Versicherung
     details: list[Detail] = field(default_factory=list)
+    custom: list[Field] = field(default_factory=list)   # eigene Angaben des Nutzers, siehe custom.py
     ignored_details: list[str] = field(default_factory=list)
     last_output: str = ""
     source_dir: str = ""            # neue Dateien von hier erscheinen von selbst in der Liste
@@ -262,6 +264,7 @@ class ProjectStore:
         data["addresses"] = {int(k): Address(**v) for k, v in data.get("addresses", {}).items()}
         data["details"] = [Detail(**d) for d in data.get("details", [])]
         data["companies"] = [Company(**c) for c in data.get("companies", [])]
+        data["custom"] = [Field(**f) for f in data.get("custom", [])]
         data["rules"] = [Rule(**r) for r in data.get("rules", [])]
         data["files"] = {k: FileRecord(**v) for k, v in data.get("files", {}).items()}
         if data.setdefault("revision", 1) < 2:          # die alte Voreinstellung wurde wie eine Entscheidung gemerkt

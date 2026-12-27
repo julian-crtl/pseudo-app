@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from . import custom
 from .address import BAR, BLACK, CODE, KEEP, joined
 
 BIRTH, PHONE, INSURANCE, ACCOUNT = "birth", "phone", "insurance", "account"
@@ -183,6 +184,19 @@ def find(text: str, births: set[str] = frozenset(), kind_hint: str | None = None
     return sorted(out)
 
 
+def prefix(kind: str) -> str:
+    return PREFIX.get(kind) or kind.removeprefix(custom.PREFIX)
+
+
+def name_of(kind: str) -> str:
+    return NAMES.get(kind) or custom.title(kind)
+
+
+def order(kind: str) -> tuple:
+    """Reihenfolge in Listen: erst die eingebauten Arten, dann die eigenen."""
+    return (list(PREFIX).index(kind), "") if kind in PREFIX else (len(PREFIX), kind.casefold())
+
+
 @dataclass
 class Detail:
     kind: str
@@ -192,10 +206,9 @@ class Detail:
 
     @property
     def code(self) -> str:
-        return f"{PREFIX[self.kind]}_{self.number:03d}"
+        return f"{prefix(self.kind)}_{self.number:03d}"
 
 
-_CODE = re.compile(rf"({'|'.join(PREFIX.values())})_(\d{{3,}})(?!\d)")
 
 
 @dataclass
@@ -205,19 +218,24 @@ class DetailBook:
     entries: dict[str, Detail] = field(default_factory=dict)    # "Art|Schlüssel" -> Angabe
     counts: dict[str, int] = field(default_factory=dict)
     skipped: set[str] = field(default_factory=set)
+    places: dict[str, set[str]] = field(default_factory=dict)   # eigene Angaben: "Art|Schlüssel" -> Texte, in denen sie gefunden wurden
 
     def __post_init__(self) -> None:
+        self.fields = {f.kind: f for f in self.project.custom}
+        self._known: dict[str, str] | None = None
         for d in self.project.details:
             if self.mode(d.kind) == CODE:
                 self.entries[f"{d.kind}|{d.key}"] = d
         self.births = {d.key for d in self.entries.values() if d.kind == BIRTH}
 
     def mode(self, kind: str) -> str:
+        if custom.is_custom(kind):
+            return self.fields[kind].mode if kind in self.fields else KEEP
         return self.project.detail_modes.get(GROUP.get(kind, kind), KEEP)
 
     @property
     def on(self) -> bool:
-        return any(self.mode(k) != KEEP for k in KINDS)
+        return bool(self.fields) or any(self.mode(k) != KEEP for k in KINDS)
 
     def learn(self, kind: str, value: str, key: str) -> None:
         if self.mode(kind) == KEEP or not key:
@@ -225,7 +243,11 @@ class DetailBook:
         name = f"{kind}|{key}"
         if name not in self.entries:
             stored = [d for d in self.project.details if d.kind == kind] if self.mode(kind) == CODE else []
-            entry = Detail(kind, max((d.number for d in stored), default=0) + 1, value, key)
+            number = max((d.number for d in stored), default=0) + 1
+            while custom.is_custom(kind) and any(c.code == f"{prefix(kind)}_{number:03d}" for c in self.project.companies):
+                number += 1                                 # eigene Angabe "Verein" neben Firmengruppe "Verein"
+            entry = Detail(kind, number, value, key)
+            self._known = None
             self.entries[name] = entry
             if self.mode(kind) == CODE:
                 self.project.details.append(entry)
@@ -235,7 +257,28 @@ class DetailBook:
             self.skipped.add(name)
         self.counts[name] = self.counts.get(name, 0) + 1
 
+    def learn_custom(self, kind: str, value: str, text: str) -> None:
+        """Eigene Angabe `value`, gefunden in `text`."""
+        key = custom.key(value)
+        self.learn(kind, re.sub(r"\s+", " ", value).strip(), key)
+        self.places.setdefault(f"{kind}|{key}", set()).add(text)
+
+    def _custom_spans(self, text: str) -> list[tuple[int, int, str]]:
+        """Bekannte eigene Angaben im Text: [(Anfang, Ende, Name des Eintrags)]."""
+        if not self.fields:
+            return []
+        if self._known is None:
+            self._known = {}
+            for name, d in self.entries.items():
+                if d.kind in self.fields:
+                    self._known.setdefault(d.key, name)
+            self._longest = max((len(custom._RUN.findall(self.entries[n].value)) for n in self._known.values()), default=0) + 2
+        return [(s, e, name) for s, e, key in custom.find_known(text, self._known, self._longest)
+                if (name := self._known[key]) not in self.skipped and (custom.spreads(key) or text in self.places.get(name, ()))]
+
     def learn_text(self, text: str, hint: str | None = None) -> None:
+        for start, end, kind in custom.find(text, self.project.custom) if self.fields else ():
+            self.learn_custom(kind, text[start:end], text)
         if self.on:
             for start, end, kind, key in find(text, kind_hint=hint):
                 self.learn(kind, text[start:end], key)
@@ -252,7 +295,9 @@ class DetailBook:
     def spans(self, text: str, hint: str | None = None) -> list[tuple[int, int, str]]:
         if not self.entries:
             return []
-        return [(s, e, new) for s, e, kind, key in find(text, self.births, hint) if (new := self.replacement(kind, key))]
+        own = [(s, e, self.render(name)) for s, e, name in self._custom_spans(text)]
+        found = [(s, e, new) for s, e, kind, key in find(text, self.births, hint) if (new := self.replacement(kind, key))]
+        return found + [s for s in own if not any(s[0] < e and b < s[1] for b, e, _ in found)]
 
     def block_spans(self, blocks: list) -> dict[tuple[str, int], list[tuple[int, int, str]]]:
         out: dict[tuple[str, int], list] = {}
@@ -264,8 +309,12 @@ class DetailBook:
                     if offset <= start and end <= offset + len(block.text):
                         out.setdefault((block.part, block.index), []).append((start - offset, end - offset, new))
         for block in blocks:
-            if block.kind == BIRTH and (block.part, block.index) not in out and (found := self.spans(block.text, BIRTH)):
-                out[(block.part, block.index)] = found
+            place = (block.part, block.index)
+            if block.kind == BIRTH and place not in out and (found := self.spans(block.text, BIRTH)):
+                out[place] = found
+            for start, end, name in self._custom_spans(block.text):     # gilt nur, wo der ganze Absatz bekannt ist
+                if not any(start < e and s < end for s, e, _ in out.get(place, ())):
+                    out.setdefault(place, []).append((start, end, self.render(name)))
         return out
 
     def learn_blocks(self, blocks: list) -> None:
@@ -274,12 +323,15 @@ class DetailBook:
         for block in blocks:
             if block.kind == BIRTH:
                 self.learn_text(block.text, BIRTH)
+            for start, end, kind in custom.find(block.text, self.project.custom) if self.fields else ():
+                self.learn_custom(kind, block.text[start:end], block.text)
 
     def remaining(self, text: str) -> list[str]:
         if not self.on:
             return []
         return [f"{PREFIX[kind]} „{text[s:e]}“" for s, e, kind, key in find(text, self.births)
-                if self.mode(kind) != KEEP and f"{kind}|{key}" not in self.skipped]
+                if self.mode(kind) != KEEP and f"{kind}|{key}" not in self.skipped] \
+            + [f"{name_of(self.entries[name].kind)} „{text[s:e]}“" for s, e, name in self._custom_spans(text)]
 
     def finish(self, skipped: set[str]) -> None:
         self.skipped = set(skipped)
@@ -293,4 +345,5 @@ def restore_spans(entries: list[Detail], text: str) -> list[tuple[int, int, str]
     if "_" not in text or not entries:
         return []
     known = {d.code: d.value for d in entries}
-    return [(*m.span(), known[code]) for m in _CODE.finditer(text) if (code := f"{m[1]}_{int(m[2]):03d}") in known]
+    names = "|".join(re.escape(p) for p in sorted({prefix(d.kind) for d in entries}, key=len, reverse=True))
+    return [(*m.span(), known[code]) for m in re.compile(rf"({names})_(\d{{3,}})(?!\d)").finditer(text) if (code := f"{m[1]}_{int(m[2]):03d}") in known]

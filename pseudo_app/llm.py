@@ -86,11 +86,11 @@ class Assistant:
         self.process: subprocess.Popen | None = None
         self.port, self.key, self.job = 0, "", None
         self.broken = False
-        self.used = 0.0                                 # Sekunden in diesem Durchlauf
+        self.used, self.limit = 0.0, BUDGET             # Sekunden in diesem Durchlauf
         self.lock = threading.Lock()
 
     def available(self) -> bool:
-        if self.broken or self.used > BUDGET or not installed():
+        if self.broken or self.used > self.limit or not installed():
             return False
         if self.process:
             return True
@@ -166,7 +166,15 @@ class Assistant:
 
     def fresh(self) -> None:
         """Neuer Durchlauf: Zeitvorrat auffüllen, nach einem Fehler wieder versuchen."""
-        self.used, self.broken = 0.0, False
+        self.used, self.limit, self.broken = 0.0, BUDGET, False
+
+    def ready(self) -> bool:
+        """Ist das Modell auf diesem Computer grundsätzlich nutzbar?"""
+        return bool(self.process) or installed() and not self.broken and memory()[0] >= NEED_TOTAL
+
+    def extend(self) -> None:
+        """Eigene Angaben verlangen, dass der ganze Text gelesen wird: dafür gibt es noch einmal so viel Zeit."""
+        self.limit = self.used + BUDGET
 
 
 assistant = Assistant()

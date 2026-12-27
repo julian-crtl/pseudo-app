@@ -5,13 +5,14 @@ deshalb unverschlüsselt im Programmordner und darf weitergegeben werden.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import address, companies, details
+from . import address, companies, custom, details
 from .project import STYLE_CODE, STYLE_FAKE, Project, data_dir
 
 SUFFIX = ".pseudoprofil"
@@ -33,16 +34,18 @@ class Settings:
     account: str = details.KEEP
     strip_metadata: bool = False
     companies: str = companies.AUTO
+    custom: list[custom.Field] = field(default_factory=list)        # eigene Angaben
 
     @classmethod
     def of(cls, project: Project) -> "Settings":
         return cls(project.style, project.address_mode, *(project.detail_modes.get(k, details.KEEP) for k in details.KINDS),
-                   project.strip_metadata, project.company_mode)
+                   project.strip_metadata, project.company_mode, copy.deepcopy(project.custom))
 
     def apply(self, project: Project) -> None:
         project.style, project.address_mode = self.style, self.address_mode
         project.detail_modes = {k: getattr(self, k) for k in details.KINDS}
         project.strip_metadata, project.company_mode = self.strip_metadata, self.companies
+        project.custom = copy.deepcopy(self.custom)
 
     @classmethod
     def checked(cls, data: object) -> "Settings":
@@ -53,10 +56,15 @@ class Settings:
                    "companies": {companies.AUTO, companies.AS_PERSON, companies.GROUPS, companies.KEEP, companies.BLACK}}
         if not isinstance(data, dict):
             raise ProfileError("Die Datei enthält keine gültigen Einstellungen.")
+        data = dict(data)
+        try:
+            own = custom.checked(data.pop("custom", []))
+        except ValueError:
+            raise ProfileError("Die eigenen Angaben im Profil sind ungültig.") from None
         for key, value in data.items():
             if key not in allowed or not isinstance(value, (str, bool)) or value not in allowed[key]:
                 raise ProfileError("Das Profil enthält unbekannte Einstellungen. Vielleicht stammt es aus einer neueren Version.")
-        return cls(**data)
+        return cls(**data, custom=own)
 
     def summary(self) -> str:
         """Kurze Beschreibung für Listen und Hinweise."""
@@ -65,6 +73,7 @@ class Settings:
         for title, mode in [("Adressen", self.address_mode)] + [(details.TITLES[k], getattr(self, k)) for k in details.KINDS]:
             if mode in verb:
                 parts.append(f"{title} {verb[mode]}")
+        parts += [f"{f.name} {verb[f.mode]}" for f in self.custom]
         if self.companies != companies.AUTO:
             parts.append({companies.AS_PERSON: "Firmen wie Personen", companies.GROUPS: "Firmen in Gruppen", companies.KEEP: "Firmen bleiben",
                           companies.BLACK: "Firmen schwärzen"}[self.companies])
