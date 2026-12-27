@@ -18,6 +18,8 @@ Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 SetupIconFile=logo.ico
+; Windows soll sein gemerktes altes Symbol verwerfen
+ChangesAssociations=yes
 UninstallDisplayIcon={app}\Pseudonymisierer.exe
 
 [Languages]
@@ -25,15 +27,18 @@ Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 
 [Files]
 Source: "dist\Pseudonymisierer\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "logo.ico"; DestDir: "{app}"; DestName: "Pseudonymisierer-Logo.ico"; Flags: ignoreversion
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\sprachmodell"
 
 [Icons]
-Name: "{autoprograms}\Pseudonymisierer"; Filename: "{app}\Pseudonymisierer.exe"
-Name: "{autodesktop}\Pseudonymisierer"; Filename: "{app}\Pseudonymisierer.exe"
+; Die Kennung (AppUserModelID) muss zu ui.py passen, sonst ordnet die Taskleiste Fenster und Verknüpfung nicht einander zu
+Name: "{autoprograms}\Pseudonymisierer"; Filename: "{app}\Pseudonymisierer.exe"; IconFilename: "{app}\Pseudonymisierer-Logo.ico"; AppUserModelID: "Pseudonymisierer.App"
+Name: "{autodesktop}\Pseudonymisierer"; Filename: "{app}\Pseudonymisierer.exe"; IconFilename: "{app}\Pseudonymisierer-Logo.ico"; AppUserModelID: "Pseudonymisierer.App"
 
 [Run]
+Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden skipifdoesntexist
 Filename: "{app}\Pseudonymisierer.exe"; Description: "Pseudonymisierer starten"; Flags: nowait postinstall skipifsilent
 
 [Code]

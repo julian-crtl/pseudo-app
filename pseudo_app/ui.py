@@ -2031,6 +2031,9 @@ class MainWindow(QMainWindow):
 
 
 def make_app() -> QApplication:
+    if sys.platform == "win32":                 # eigene Kennung für die Taskleiste, dieselbe wie in installer.iss
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Pseudonymisierer.App")
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     theme.apply(app)

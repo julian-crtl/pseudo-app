@@ -1,5 +1,6 @@
 """Klickt den ganzen Ablauf in der echten Oberfläche durch."""
 import os
+import struct
 import time
 from pathlib import Path
 
@@ -735,6 +736,11 @@ def test_logo(window):
     assert not w.windowIcon().isNull() and w.windowIcon().actualSize(ui.QSize(64, 64)).width() == 64
     data = (Path(__file__).parent.parent / "logo.ico").read_bytes()
     assert data[:4] == b"\x00\x00\x01\x00" and data[4] == 9
+    entries = [struct.unpack("<BBBBHHII", data[6 + 16 * n:22 + 16 * n]) for n in range(9)]
+    for size, *_, length, offset in entries:                # nur 256 (steht als 0) darf PNG sein, sonst fehlt es auf dem Desktop
+        assert data[offset:offset + 4] == (b"\x89PNG" if size == 0 else struct.pack("<I", 40)) and offset + length <= len(data)
+    installer = (Path(__file__).parent.parent / "installer.iss").read_text("utf-8-sig")
+    assert installer.count('AppUserModelID: "Pseudonymisierer.App"') == 2 and '"Pseudonymisierer.App"' in Path(ui.__file__).read_text("utf-8")
 
 
 def test_forget_names(window, tmp_path, monkeypatch):

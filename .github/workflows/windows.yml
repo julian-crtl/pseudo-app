@@ -47,6 +47,15 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer-Bau fehlgeschlagen" }
+      - name: Trägt die Programmdatei das Logo?
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $exe = (Resolve-Path "dist\Pseudonymisierer\Pseudonymisierer.exe").Path
+          $bild = [System.Drawing.Icon]::ExtractAssociatedIcon($exe).ToBitmap()
+          $blau, $weiss = $bild.GetPixel(16, 2), $bild.GetPixel(16, 25)
+          Write-Output "Symbol der Programmdatei: $($bild.Width)x$($bild.Height) oben $blau unten $weiss"
+          if ($blau.B -lt 200 -or $blau.R -gt 110 -or $weiss.R -lt 230) { throw "Die Programmdatei zeigt nicht das Logo" }
       - name: Installieren und großes Sprachmodell ausprobieren
         shell: pwsh
         run: |
@@ -54,6 +63,9 @@ jobs:
           if (-not $p.WaitForExit(1800000)) { $p.Kill(); throw "Installation hängt" }
           if ($p.ExitCode -ne 0) { Get-Content setup.log -Tail 60; throw "Installation fehlgeschlagen: $($p.ExitCode)" }
           $app = "$env:LOCALAPPDATA\Programs\Pseudonymisierer"
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\Pseudonymisierer.lnk")
+          Write-Output "Verknüpfung auf dem Desktop: $($link.TargetPath), Symbol $($link.IconLocation)"
+          if ($link.IconLocation -notlike "*Pseudonymisierer-Logo.ico*" -or -not (Test-Path "$app\Pseudonymisierer-Logo.ico")) { throw "Die Verknüpfung hat kein Logo" }
           Get-ChildItem "$app\sprachmodell" -ErrorAction SilentlyContinue | Format-Table Name, Length
           $p = Start-Process "$app\Pseudonymisierer.exe" -ArgumentList "--selbsttest-modell" -PassThru -WorkingDirectory $env:RUNNER_TEMP
           if (-not $p.WaitForExit(900000)) { $p.Kill(); throw "Sprachmodell antwortet nicht" }
