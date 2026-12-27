@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import custom
-from .address import BAR, BLACK, CODE, KEEP, joined
+from .address import BAR, BLACK, CODE, KEEP, joined, place_span
 
 BIRTH, PHONE, INSURANCE, ACCOUNT = "birth", "phone", "insurance", "account"
 BANK, CREDITOR, MANDATE = "bank", "creditor", "mandate"
@@ -45,7 +45,8 @@ _IBAN_LENGTH = dict(AD=24, AE=23, AL=28, AT=20, AZ=28, BA=20, BE=16, BG=22, BH=2
                     EE=20, EG=29, ES=24, FI=18, FO=18, FR=27, GB=22, GE=22, GI=23, GL=18, GR=27, HR=21, HU=28, IE=22, IL=23, IS=26,
                     IT=27, JO=30, KW=30, KZ=20, LB=28, LI=21, LT=20, LU=20, LV=21, MC=27, MD=24, ME=22, MK=19, MT=31, NL=18, NO=15,
                     PL=28, PT=25, QA=29, RO=24, RS=22, SA=24, SE=24, SI=19, SK=24, SM=27, TN=24, TR=26, UA=29, VA=22, XK=20)
-_IBAN_START = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[ \u00a0]?\d[ \u00a0]?\d")
+_IBAN_START = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\s?\d\s?\d")
+_IBAN_LOOK = re.compile(r"DE\d\d(?:\s?\d{4}){4}\s?\d\d")        # sieht wie eine deutsche IBAN aus, auch mit Tippfehler
 _BIC = r"[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?"
 _LABELED_BIC = re.compile(rf"\b(?:BIC|SWIFT)(?:[ -]?Code)?(?:\s*/\s*SWIFT(?:-Code)?)?\s*[:+]?\s*(?P<v>{_BIC})(?![A-Za-z0-9])")
 _AFTER_IBAN = re.compile(rf"[\s,;/|]{{1,3}}(?P<v>{_BIC})(?![A-Za-z0-9])")
@@ -62,20 +63,20 @@ def _mod97(code: str) -> bool:
 
 
 def find_iban(text: str, start: int) -> tuple[int, str] | None:
-    """Ab `start` eine vollständige IBAN lesen, Leerzeichen dürfen überall stehen. Liefert (Ende, IBAN)."""
+    """Ab `start` eine vollständige IBAN lesen, Leerzeichen und Umbrüche dürfen überall stehen. Liefert (Ende, IBAN)."""
     code, pos = "", start
     length = _IBAN_LENGTH.get(text[start:start + 2])
     while length and pos < len(text) and len(code) < length:
         c = text[pos]
         if c.isascii() and (c.isdigit() or c.isupper()):
             code += c
-        elif c not in " \u00a0":
+        elif c not in " \u00a0\n\r\t\u2009\u202f-":
             return None
         pos += 1
     if not length or len(code) < length or text[pos:pos + 1].isalnum():
         return None
     labeled = re.search(r"IBAN\W{0,4}$", text[max(0, start - 10):start])      # mit Tipp- oder Lesefehler
-    return (pos, code) if _mod97(code) or labeled else None
+    return (pos, code) if _mod97(code) or labeled or _IBAN_LOOK.fullmatch(text[start:pos]) else None
 
 
 def account_key(blz: str, number: str) -> str:
@@ -138,6 +139,16 @@ def find(text: str, births: set[str] = frozenset(), kind_hint: str | None = None
 
     `births`: bekannte Geburtsdaten, zählen auch ohne "geb." davor. `kind_hint`: Art laut Tabellenspalte.
     """
+    out = _find(text, births, kind_hint)
+    if "\n" in text:                                # "Tel. 0251 44 / 5566": Rest steht in der nächsten Zeile
+        for hit in _find(text.replace("\n", " "), births, kind_hint):
+            first = text[hit[0]:hit[1]].partition("\n")[0]
+            if "\n" in text[hit[0]:hit[1]] and (hit[2] != ACCOUNT or sum(c.isdigit() for c in first) > 2) and not any(s < hit[1] and hit[0] < e for s, e, _, _ in out):
+                out.append(hit)
+    return sorted(out)
+
+
+def _find(text: str, births: set[str] = frozenset(), kind_hint: str | None = None) -> list[tuple[int, int, str, str]]:
     if not re.search(r"\d", text):
         return []
     out: list[tuple[int, int, str, str]] = []
@@ -272,8 +283,7 @@ class DetailBook:
             for name, d in self.entries.items():
                 if d.kind in self.fields:
                     self._known.setdefault(d.key, name)
-            self._longest = max((len(custom.RUN.findall(self.entries[n].value)) for n in self._known.values()), default=0) + 2
-        return [(s, e, name) for s, e, key in custom.find_known(text, self._known, self._longest)
+        return [(s, e, name) for s, e, key in custom.find_known(text, self._known)
                 if (name := self._known[key]) not in self.skipped and (custom.spreads(key) or text in self.places.get(name, ()))]
 
     def learn_text(self, text: str, hint: str | None = None) -> None:
@@ -304,10 +314,8 @@ class DetailBook:
         if not self.entries:
             return out
         for text, places in joined(blocks):             # "Geburtsdatum" und Datum oft in getrennten Absätzen
-            for start, end, new in self.spans(text):
-                for offset, block in places:
-                    if offset <= start and end <= offset + len(block.text):
-                        out.setdefault((block.part, block.index), []).append((start - offset, end - offset, new))
+            for span in self.spans(text):
+                place_span(out, places, *span)
         for block in blocks:
             place = (block.part, block.index)
             if block.kind == BIRTH and place not in out and (found := self.spans(block.text, BIRTH)):

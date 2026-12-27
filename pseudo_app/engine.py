@@ -630,9 +630,11 @@ class Scan:
         texts = list(dict.fromkeys(b.text for f in self.documents for b in (f.blocks if f.blocks is not None else [c.block for c in f.cell_blocks])))
         found, self.own_unread = assist.own_texts(texts, self.project.custom, status)
         for field, value, passage in found:
-            for text in texts:
-                if (text in passage or passage in text) and value in text and not self._is_code(value):
-                    self.own_hits[field.kind, value, text] = None
+            if self._is_code(value):
+                continue
+            inside = [t for t in texts if (t in passage or passage in t) and value in t]
+            for text in inside or [passage]:            # sonst geht der Wert über einen Absatz hinaus
+                self.own_hits[field.kind, value, text] = None
 
     def resolver(self, assume: bool = False) -> Resolver:
         """Schließt die Suche ab: angenommene Funde werden zu Namensangaben."""
@@ -1176,9 +1178,11 @@ def check(texts, relative: Path, project: Project, persons: set[int],
                        if len(t) > 2 and t not in ("von", "van", "der", "den", "del", "zur", "zum")}
     leaks: dict[str, None] = {}
     hints: dict[str, None] = {}
+    pages: dict[str, list[str]] = {}
     for where, text in itertools.chain([("Dateiname", str(relative))], texts):
         if not text or len(text) < 3:
             continue
+        pages.setdefault(where, []).append(text)
         for start, end, _, _ in index.find(text):
             leaks[f"{where}: „{text[start:end]}“"] = None
         if scan is not None:
@@ -1195,6 +1199,9 @@ def check(texts, relative: Path, project: Project, persons: set[int],
             # Kleingeschriebenes ("klein", "lang") nur in E-Mail-Adressen beachten
             if hit and (match.group()[0].isupper() or "@" in rest):
                 hints[f"{where}: Nachname „{match.group()}“ kommt noch vor."] = None
+    for where, parts in pages.items() if scan is not None else ():      # Werte, die über einen Absatz hinausgehen: umgebrochene IBAN
+        for found in scan.details.remaining("\n".join(parts)) if len(parts) > 1 else ():
+            hints.setdefault(f"{where}: {found} kommt noch vor.".replace("\n", " "))
     return list(leaks), list(hints)
 
 

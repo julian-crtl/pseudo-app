@@ -278,6 +278,17 @@ def apply_spans(text: str, spans: list[tuple[int, int, str]]) -> str:
 
 
 # ---- Feste Werte im Text -------------------------------------------------
+def locate(text: str, value: str) -> str:
+    """`value` so, wie es wirklich im Text steht: Das Sprachmodell gibt Zeilenumbrüche als Leerzeichen wieder. "" = nicht im Text."""
+    value = value.strip()
+    if not value or value in text:
+        return value
+    if m := re.search(r"\s+".join(map(re.escape, value.split())), text):
+        return m.group()
+    found = find_known(text, {key(value): None}) if key(value) else []
+    return text[found[0][0]:found[0][1]] if found else ""
+
+
 RUN = re.compile(r"[^\W_]+")
 
 
@@ -286,16 +297,22 @@ def key(value: str) -> str:
     return "".join(RUN.findall(value)).casefold()
 
 
-def find_known(text: str, known: dict[str, object], longest: int) -> list[tuple[int, int, str]]:
-    """Bekannte Werte (Schlüssel aus key()) im Text: [(Anfang, Ende, Schlüssel)], der längste gewinnt."""
+def find_known(text: str, known: dict[str, object]) -> list[tuple[int, int, str]]:
+    """Bekannte Werte (Schlüssel aus key()) im Text: [(Anfang, Ende, Schlüssel)], der längste gewinnt.
+
+    Leerzeichen, Striche und Zeilenumbrüche dürfen anders stehen als beim ersten Fund.
+    """
+    longest = max(map(len, known), default=0)
     runs = [m.span() for m in RUN.finditer(text)]
     out, i = [], 0
     while i < len(runs):
         joined, best = "", None
-        for j in range(i, min(len(runs), i + longest)):
+        for j in range(i, len(runs)):
             if j > i and (runs[j][0] - runs[j - 1][1] > 3 or "_" in text[runs[j - 1][1]:runs[j][0]]):
                 break
             joined += text[slice(*runs[j])].casefold()
+            if len(joined) > longest:
+                break
             if joined in known and text[runs[j][1]:runs[j][1] + 1] != "_" and text[max(0, runs[i][0] - 1):runs[i][0]] != "_":
                 best = j
         if best is None:

@@ -29,14 +29,17 @@ ROWS = [["1000,00", "37040044", "532013000", "Erika Beispiel", "85,40", "Rechnun
     ("Konto 532013000, BLZ 370 400 44", [(ACCOUNT, "532013000"), (BANK, "37040044")]),
     ("Kreditkarte 4111 1111 1111 1111", [(ACCOUNT, "4111111111111111")]),
     ("EREF+4711MREF+M-2024-001CRED+DE98ZZZ09999999999SVWZ+Miete", [(MANDATE, "M-2024-001"), (CREDITOR, "DE98ZZZ09999999999")]),
-    ("IBAN DE89 3704 0044 0532 0130 01", [(ACCOUNT, "DE370400440532013001")])])        # beschriftet, aber vertippt
+    ("IBAN DE89 3704 0044 0532 0130 01", [(ACCOUNT, "DE370400440532013001")]),         # beschriftet, aber vertippt
+    ("Zahlung an DE89 3704 0044 0532 0130 01", [(ACCOUNT, "DE370400440532013001")]),   # vertippt, sieht aber eindeutig so aus
+    ("an DE89 3704 0044\n0532 0130 00 bitte", [(ACCOUNT, KEY)]), ("an DE893704004\n40532013000", [(ACCOUNT, KEY)]),
+    ("Bankleitzahl 370 400\n44", [(BANK, "37040044")]), ("Kreditkarte 4111 1111\n1111 1111", [(ACCOUNT, "4111111111111111")])])
 def test_find(text, want):
     assert [(k, y) for _, _, k, y in find(text)] == want
 
 
 @pytest.mark.parametrize("text", [
     "Konto 4400 Erlöse", "Kontostand 1000,00 EUR", "DE12345", "RECHNUNG 2024", "Kundenkonto 12345", "Kontonummer unbekannt",
-    "1234 5678 9012 3456", "DE89 3704 0044 0532 0130 01", "Konto 123456,50", "Rechnung DE4711-2024"])
+    "1234 5678 9012 3456", "USt-IdNr. DE123456789\n2024 5566 1122", "Konto 12\n2024 Seiten 14", "Konto 123456,50", "Rechnung DE4711-2024"])
 def test_nothing_found(text):
     assert find(text) == []
 

@@ -119,6 +119,24 @@ def _street_match(text: str, start: int, end: int) -> tuple[int, int] | None:
 
 
 def find(text: str) -> list[Found]:
+    """Alle Adressen. Zeilenumbrüche dürfen auch mitten in Postleitzahl und Ort oder im Straßennamen stehen."""
+    out = _find(text)
+    if "\n" not in text:
+        return out
+    crosses = lambda where: where is not None and "\n" in text[slice(*where)]
+    for f in _find(text.replace("\n", " ")):
+        same = [g for g in out if any(a and b and a[0] < b[1] and b[0] < a[1] for a in (f.street, f.place) for b in (g.street, g.place))]
+        if crosses(f.place) and not any(g.place for g in same):             # "48143 / Münster"
+            street = next((g for g in same if g.street), None)
+            if crosses(f.street) and street:
+                f.street, f.street_text = street.street, street.street_text
+        elif not (crosses(f.street) and f.place and same and all(g.street is None for g in same)):      # "Am Alten / Markt 12"
+            continue
+        out = [g for g in out if g not in same] + [f]
+    return sorted(out, key=lambda f: (f.street or f.place)[0])
+
+
+def _find(text: str) -> list[Found]:
     if not re.search(r"\d", text):
         return []
     streets = [s for m in _STREET.finditer(text) if (s := _street_match(text, *m.span("s")))]
@@ -261,7 +279,7 @@ class Book:
         # Bekannte Straßen auch dort, wo Postleitzahl und Ort fehlen oder die Schreibweise ungewöhnlich ist
         known = {key(a.street): (a, "Straße") for a in self.entries.values() if re.search(r"[^\W\d_]{3}.*\d", a.street)}
         known |= {key(a.place): (a, "Ort") for a in self.entries.values() if a.plz and a.city}
-        for start, end, found in find_known(text, known, 8):
+        for start, end, found in find_known(text, known):
             entry, kind = known[found]
             if self.active(entry) and not re.match(r"[-/]?\d|[.,]\d", text[end:]) and not any(s < end and start < e for s, e, _ in out):
                 out.append((start, end, self.render(entry, kind)))
@@ -271,10 +289,8 @@ class Book:
         """Wie spans(), aber über Absätze hinweg: Straße und Ort stehen oft untereinander."""
         out: dict[tuple[str, int], list] = {}
         for text, places in joined(blocks):
-            for start, end, new in self.spans(text):
-                for offset, block in places:
-                    if offset <= start and end <= offset + len(block.text):
-                        out.setdefault((block.part, block.index), []).append((start - offset, end - offset, new))
+            for span in self.spans(text):
+                place_span(out, places, *span)
         return out
 
     def remaining(self, text: str) -> list[str]:
@@ -298,6 +314,14 @@ class Book:
             entry = self.entries[number]
             (ignored.add if number in skipped else ignored.discard)(entry.key)
         self.project.ignored_addresses = sorted(ignored)
+
+
+def place_span(out: dict[tuple[str, int], list], places: list, start: int, end: int, new: str) -> None:
+    """Fundstelle aus joined() auf ihre Absätze verteilen. Geht sie über einen Umbruch, steht das Pseudonym nur im ersten Teil."""
+    for offset, block in places:
+        a, b = max(start, offset), min(end, offset + len(block.text))
+        if a < b:
+            out.setdefault((block.part, block.index), []).append((a - offset, b - offset, new if a == start else ""))
 
 
 def joined(blocks: list):

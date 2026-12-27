@@ -173,3 +173,10 @@ def test_saved_in_project():
     ("am 3. Mai 2024, 48143 Münster", ""), ("Termin in Raum 4, 48143 Münster", "")])
 def test_street_before_the_town(text, street):
     assert [(f.street_text, f.plz) for f in address.find(text)] == [(street, "48143")]
+
+
+@pytest.mark.parametrize("text,want", [
+    ("wohnhaft Musterweg 5, 48143\nMünster", ("Musterweg 5", "48143", "Münster")), ("wohnhaft Am Alten\nMarkt 12, 50667 Köln", ("Am Alten Markt 12", "50667", "Köln")),
+    ("Herr Klein\nMusterweg 5\n48143 Münster", ("Musterweg 5", "48143", "Münster"))])
+def test_address_across_lines(text, want):
+    assert [(f.street_text.replace("\n", " "), f.plz, f.city) for f in address.find(text)] == [want]

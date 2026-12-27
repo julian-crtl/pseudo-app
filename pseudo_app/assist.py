@@ -11,7 +11,7 @@ from . import companies, custom, details, ner
 from .companies import like_person
 from .lexicon import first_name_gender
 from .llm import assistant
-from .names import is_placeholder
+from .names import is_placeholder, locate
 from .project import FIRST, FULL, LAST
 from .tables import COMPANY, NAMES, NONE, SWAPPED, TEXT, Column, Table
 
@@ -295,7 +295,7 @@ def reread(texts: list[str], status=lambda text: None) -> tuple[dict[str, dict[s
             break
         status(f"Kontrolllesung: Abschnitt {number} von {len(passages)}")
         if answer := assistant.ask(_READ, "Text:\n" + passage, _READ_FORM, 900):
-            found = out[passage] = {k: [v.strip() for v in answer.get(k, []) if isinstance(v, str) and v.strip() and v.strip() in passage] for k in (PEOPLE, FIRMS, PLACES)}
+            found = out[passage] = {k: [at for v in answer.get(k, []) if isinstance(v, str) and (at := locate(passage, v))] for k in (PEOPLE, FIRMS, PLACES)}
             for i, name in enumerate(found[FIRMS]):
                 name = re.sub(r"^(?:Firma|Fa\.?)\s+", "", name)
                 head, _, rest = name.partition(",")             # "Meier Immobilien, Inh. Klaus Meier"
@@ -419,8 +419,8 @@ def _own_hits(passage: str, wanted: list[custom.Field]) -> list[tuple[custom.Fie
     out = []
     for hit in answer.get("funde", []) if answer.get("vorhanden", True) else ():
         field = next((f for f in wanted if f.name == hit.get("art")), None)
-        value = custom.trimmed(field, str(hit.get("stelle", ""))) if field else ""
-        if field and value in passage and custom.possible(field, value):
+        value = locate(passage, custom.trimmed(field, str(hit.get("stelle", "")))) if field else ""
+        if field and value and custom.possible(field, value):
             out.append((field, value))
     return out
 

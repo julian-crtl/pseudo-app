@@ -137,12 +137,23 @@ _HYPHEN = re.compile(r"[^\W\d_][-\u00ad\u2010\u2011¬]$")        # Trennstrich a
 _PAUSE = re.compile(r"(?:und|oder|bzw|sowie|bis)\b")               # "Kranken- und Pflegeversicherung"
 
 
-def _hyphenated(blocks: list[list[_Line]], special: dict) -> list[list[_Line]]:
-    """Manche PDFs machen aus jeder Zeile einen eigenen Block: getrennte Wörter wieder zusammenführen."""
+def _paragraphs(blocks: list[list[_Line]], special: dict) -> list[list[_Line]]:
+    """Manche PDFs machen aus jeder Zeile einen eigenen Block: Absätze und getrennte Wörter wieder zusammenführen."""
     out: list[list[_Line]] = []
+    right = max((l.rect.x1 for b in blocks for l in b if not l.angle), default=0)
+
+    def goes_on(last: _Line, first: _Line) -> bool:
+        """Nächste Zeile desselben Absatzes: gleicher Rand und gleiche Schriftgröße, und das nächste Wort passte nicht mehr in die Zeile."""
+        word = re.match(r"\S+", first.text).group()
+        room = right - last.rect.x1
+        return not last.angle and not first.angle and abs(last.rect.x0 - first.rect.x0) < 2 and abs(last.rect.height - first.rect.height) < 0.15 * last.rect.height \
+            and 0.7 < (first.rect.y0 - last.rect.y0) / last.rect.height < 1.9 and last.rect.width > 0.5 * (right - last.rect.x0) \
+            and room < first.chars[len(word) - 1][1].x1 - first.rect.x0 + 0.3 * first.rect.height
     for lines in blocks:
         last, first = out[-1][-1] if out else None, lines[0]
-        if last and _HYPHEN.search(last.text) and first.text[0].islower() and not _PAUSE.match(first.text) and last.angle == first.angle \
+        if last and last.id not in special and first.id not in special and len(lines) == 1 and goes_on(last, first):
+            out[-1] = out[-1] + lines
+        elif last and _HYPHEN.search(last.text) and first.text[0].islower() and not _PAUSE.match(first.text) and last.angle == first.angle \
                 and last.id not in special and first.id not in special and not last.same_row(first) \
                 and (last.angle or 0 <= first.rect.y0 - last.rect.y0 < 3.5 * last.rect.height or first.rect.y0 < last.rect.y0):     # nächste Zeile oder nächste Textspalte
             out[-1] = out[-1] + lines
@@ -244,7 +255,7 @@ class _Group:
     def emit(self, part: str, out: list[Block]) -> None:
         """Zeilen zu Absätzen verbinden; Namenszellen von Tabellen bleiben einzeln."""
         special = _table_lines([l for b in self.blocks for l in b if not l.angle])
-        for lines in _hyphenated(self.blocks, special):
+        for lines in _paragraphs(self.blocks, special):
             for is_cell, run in itertools.groupby(lines, key=lambda l: l.id in special):
                 run = list(run)
                 for piece in ([l] for l in run) if is_cell else (run,):

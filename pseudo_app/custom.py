@@ -10,7 +10,7 @@ from functools import lru_cache
 
 from .address import BLACK, CODE
 from .companies import clean_group
-from .names import RUN, find_known, fold, is_placeholder, key
+from .names import find_known, fold, is_placeholder, key
 
 PREFIX = "eigen:"           # Art einer Spalte oder Angabe: "eigen:Kundennummer"
 MAX_FIELDS = 12
@@ -145,13 +145,57 @@ def fits(field: Field, value: str) -> bool:
     return bool(shape and shape.fullmatch(value.strip()))
 
 
+# Dafür kennt die App schon genaue Regeln samt Prüfziffer, siehe details.py
+_BUILT_IN = {"account": "iban konto kontonr bankkonto bankverbindung kontoverbindung kreditkarte kreditkartennr", "bank": "bankleitzahl blz bic swift",
+             "phone": "telefon telefonnr handy handynr mobilnr mobil fax faxnr rufnr", "birth": "geburtsdatum geburtstag geburtsdat",
+             "insurance": "versichertennr krankenversichertennr versicherungsnr krankenversicherungsnr sozialversicherungsnr rentenversicherungsnr"}
+
+
+@lru_cache(maxsize=64)
+def _built_in(name: str) -> str | None:
+    base = plain(name).removesuffix("en").removesuffix("s") if plain(name) not in " ".join(_BUILT_IN.values()).split() else plain(name)
+    return next((kind for kind, names in _BUILT_IN.items() if base in names.split()), None)
+
+
+@lru_cache(maxsize=64)
+def _long_code(samples: tuple[str, ...]) -> re.Pattern | None:
+    """Lange Codes aus Buchstaben und Ziffern wie IBAN oder Fahrgestellnummer: gleicher Aufbau, Leerzeichen und Umbrüche beliebig."""
+    options = {r"[\s./-]{0,2}".join(r"\d" if c.isdigit() else "[A-ZÄÖÜ]" if c.isupper() else "[a-zäöüß]" for c in s if c.isalnum())
+               for s in samples if len(key(s)) >= 10 and sum(c.isdigit() for c in s) >= 5 and any(c.isalpha() for c in s)}
+    return re.compile(rf"(?<![\w-])(?:{'|'.join(options)})(?!\w)") if options else None
+
+
 def find(text: str, fields: list[Field]) -> list[tuple[int, int, str]]:
     """Ohne Sprachmodell: beschriftete Werte und solche, die wie die Beispiele aussehen. [(Anfang, Ende, Art)]"""
+    out = _find(text, fields)
+    if "\n" not in text:
+        return out
+    least = {f.kind: min((len(key(s)) for s in f.samples), default=0) for f in fields}
+    for start, end, kind in _find(text.replace("\n", " "), fields):        # der Wert geht in der nächsten Zeile weiter
+        same = [h for h in out if h[0] < end and start < h[1]]
+        if "\n" in text[start:end] and all(h[2] == kind and len(key(text[h[0]:h[1]])) < least[kind] for h in same):
+            out = [h for h in out if h not in same] + [(start, end, kind)]
+    return sorted(out)
+
+
+def _find(text: str, fields: list[Field]) -> list[tuple[int, int, str]]:
+    from . import details
     out: list[tuple[int, int, str]] = []
 
     def add(start: int, end: int, kind: str) -> None:
         if key(text[start:end]) and not any(s < end and start < e for s, e, _ in out):
             out.append((start, end, kind))
+    given = {key(s): f.kind for f in fields for s in f.samples if spreads(s)}
+    for start, end, found in find_known(text, given) if given else ():     # Beispiele sind oft echte Werte aus dem Dokument
+        add(start, end, given[found])
+    exact = {built: f.kind for f in fields if (built := _built_in(f.name))}
+    for start, end, built, _ in details.find(text) if exact else ():
+        if built in exact:
+            add(start, end, exact[built])
+    for f in fields:
+        if code := _long_code(tuple(f.samples)):
+            for m in code.finditer(text):
+                add(*m.span(), f.kind)
     for f in fields:
         pattern = _CODE_VALUE if f.numeric else _WORD_VALUE
         for m in _label(f.name).finditer(text):

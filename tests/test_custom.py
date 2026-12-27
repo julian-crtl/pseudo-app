@@ -188,3 +188,51 @@ def test_store_and_profile(tmp_path, monkeypatch):
     del data["settings"]["custom"]                              # Profil aus einer älteren Version
     (tmp_path / "x.pseudoprofil").write_text(json.dumps(data), "utf-8")
     assert profiles.read_file(tmp_path / "x.pseudoprofil").settings.custom == []
+
+
+IBAN = "DE02 1203 0000 0000 2020 51"            # amtliches Beispiel
+
+
+@pytest.mark.parametrize("mode", ["eigen", "eingebaut"])
+@pytest.mark.parametrize("paragraphs", [
+    ["Zahlbar auf das Konto IBAN DE02 1203 0000", "0000 2020 51 bei der Musterbank."], ["Konto: DE021203000", "00000202051, Musterbank"],
+    ["Konto DE02120300000000202051 bei der Musterbank"], ["Konto DE02 1203 0000 0000 2020 51"]])
+def test_iban_across_lines(tmp_path, mode, paragraphs):
+    """Steht die IBAN über zwei Zeilen oder ohne Leerzeichen, muss sie trotzdem ganz verschwinden."""
+    p = Project("p", custom=[Field("IBAN", IBAN, BLACK)]) if mode == "eigen" else Project("p", detail_modes={"account": BLACK})
+    _, res = run([word(tmp_path / "a.docx", *paragraphs)], p, tmp_path / "a")
+    text = "\n".join(lines(res[0].target))
+    assert not any(x in text for x in ("1203", "DE02", "2020", "0000", "51")) and "Konto" in text and not res[0].hints
+    src = html_pdf(tmp_path / "a.pdf", "".join(f"<p>{x}</p>" for x in paragraphs))
+    _, res = run([src], p, tmp_path / "b")
+    raw = everything(res[0].target)
+    assert not any(x in raw for x in ("DE02", "2020 51", "202051")) and "Konto" in raw
+
+
+@pytest.mark.parametrize("text,field,want", [
+    ("Vertrag AB12-3456\n7890-X liegt bei", Field("Policennummer", "CD98-7654-3210-Y"), ["AB12-3456\n7890-X"]),
+    ("FIN WVWZZZ1KZ\nAW000001 blau", Field("Fahrgestellnummer", "WVWZZZ9KZBW111111"), ["WVWZZZ1KZ\nAW000001"]),
+    ("Er ist Diplom\nSoziologe hier", Field("Beruf", "Diplom Soziologe"), ["Diplom\nSoziologe"]),
+    ("Rückruf 0171 2345678", Field("Handynummer"), ["0171 2345678"]), ("geb. am 03.02.1950", Field("Geburtsdatum"), ["03.02.1950"]),
+    ("Kundennummer 4711\n2026 begann", Field("Kundennummer"), ["4711"])])
+def test_find_across_lines(text, field, want):
+    assert [v for v, _ in found(text, field)] == want
+
+
+def test_model_answers_without_the_line_break(tmp_path, monkeypatch):
+    src = word(tmp_path / "a.docx", "Sie arbeitet als staatlich geprüfte", "Hauswirtschafterin in Teilzeit.")
+    stub = Stub([])
+    ask = stub.ask
+    stub.ask = lambda s, u, f, t=400: {"vorhanden": True, "funde": [{"stelle": "staatlich geprüfte Hauswirtschafterin", "art": "Beruf"}]} \
+        if "funde" in f["properties"] else ask(s, u, f, t)
+    _, _, res = with_model([src], Project("p", custom=[Field("Beruf")]), tmp_path / "aus", stub, monkeypatch)
+    assert lines(res[0].target) == ["Sie arbeitet als Beruf_001", " in Teilzeit."]
+
+
+def test_half_a_value_is_reported(tmp_path):
+    from pseudo_app import details
+    p = Project("p", detail_modes={"account": BLACK})
+    scan = engine.Scan([], p)
+    scan.details = details.DetailBook(p)
+    _, hints = engine.check([("Seite 1", "IBAN DE02 1203 0000"), ("Seite 1", "0000 2020 51")], tmp_path, p, set(), scan)
+    assert len(hints) == 1 and "Konto" in hints[0]
