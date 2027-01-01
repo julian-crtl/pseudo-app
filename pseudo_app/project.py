@@ -61,6 +61,15 @@ class Person:
 
 
 @dataclass
+class Former:
+    """Pseudonym aus der Zeit vor dem Zusammenlegen. Alte Kopien lassen sich damit weiter zurückübersetzen."""
+    id: int
+    fake_first: str
+    fake_last: str
+    person: int             # so heißt die Person jetzt
+
+
+@dataclass
 class Project:
     name: str
     style: str = STYLE_CODE
@@ -89,6 +98,7 @@ class Project:
     target_dir: str = ""            # Kopien landen ohne Nachfrage hier
     excluded: list[str] = field(default_factory=list)   # im Quellordner, aber bewusst entfernt
     retired: list[str] = field(default_factory=list)    # Ersatznamen entfernter Personen: nie neu vergeben, sonst träfen alte Kopien den Falschen
+    former: list[Former] = field(default_factory=list)
     floors: dict[str, int] = field(default_factory=dict)        # höchste Nummer entfernter Firmen und Angaben, aus demselben Grund
     last_backup: str = ""           # ISO-Datum der letzten Projektsicherung
     revision: int = 2               # 2: Verwendungszweck wird durchsucht statt geleert
@@ -125,10 +135,81 @@ class Project:
         """Personen aus dem Projekt löschen. Ihre Nummern und Ersatznamen werden nicht wieder vergeben."""
         gone = [self.persons.pop(p) for p in person_ids if p in self.persons]
         keys = {k for p in gone for k in [p.name.key] + [parse_name(a).key for a in p.aliases]}
-        self.retired = sorted(set(self.retired) | {fold(p.fake_last) for p in gone})
+        self.retired = sorted(set(self.retired) | {fold(p.fake_last) for p in gone} | {fold(f.fake_last) for f in self.former if f.person in person_ids})
+        self.former = [f for f in self.former if f.person not in person_ids]
         self.decisions = {k: v for k, v in self.decisions.items() if k not in keys and not set(v) & person_ids}
+        self._clear_caches()
+
+    def _clear_caches(self) -> None:
         for cache in ("_taken_cache", "_fake_cache"):
             self.__dict__.pop(cache, None)
+
+    # ---- Zusammenlegen und Trennen ----------------------------------------
+    def files_with(self, person_ids: set[int]) -> list[FileRecord]:
+        return [f for f in self.files.values() if f.done_at and person_ids & set(f.person_ids)]
+
+    def merge(self, keep: int, others: set[int]) -> int:
+        """`others` sind derselbe Mensch wie `keep` und bekommen dessen Pseudonym. Liefert die Zahl veralteter Kopien."""
+        others = {p for p in others if p in self.persons} - {keep}
+        person, stale = self.persons[keep], self.files_with(others)
+        for other in (self.persons[p] for p in sorted(others)):
+            for raw in other.aliases:
+                self.add_alias(person, raw)
+            person.births += [b for b in other.births if b not in person.births]
+            person.gender = person.gender or other.gender
+            self.former.append(Former(other.id, other.fake_first, other.fake_last, keep))
+            del self.persons[other.id]
+        for f in self.former:
+            f.person = keep if f.person in others else f.person
+        now = lambda ids: list(dict.fromkeys(keep if p in others else p for p in ids))
+        self.decisions = {k: now(v) for k, v in self.decisions.items()}
+        for f in self.files.values():
+            if others & set(f.person_ids):
+                f.person_ids = sorted(now(f.person_ids))
+                f.persons = len(f.person_ids)
+        return self._outdate(stale)
+
+    def can_split(self, pid: int) -> bool:
+        return len(self.persons[pid].aliases) > 1 or len(self.persons[pid].births) > 1
+
+    def split(self, pid: int, spellings: list[str], births: list[str]) -> tuple[Person, int]:
+        """Schreibweisen und Geburtsdaten, die zu einem anderen Menschen gehören, in eine neue Person verschieben."""
+        old = self.persons[pid]
+        rest = [a for a in old.aliases if a not in spellings]
+        rest_births = [b for b in old.births if b not in births]
+        if not rest or not spellings and (not births or not rest_births):
+            raise ValueError("Auf beiden Seiten muss etwas übrig bleiben")
+
+        def best(raws: list[str]) -> ParsedName:
+            """Die vollständigste Schreibweise. Die bisherige Reihenfolge von Vor- und Nachname gilt weiter."""
+            name = max(map(parse_name, raws), key=lambda n: n.completeness)
+            return old.name if any(sorted(parse_name(r).tokens) == sorted(old.name.tokens) for r in raws) else name
+        moved = spellings or [old.display]              # Namensvetter: gleicher Name, nur das Geburtsdatum trennt sie
+        name, left = best(moved), best(rest)
+        new = self.add_person(name, moved[0])
+        for raw in moved[1:]:
+            self.add_alias(new, raw)
+        new.births = list(births)
+        guess = first_name_gender(left.first.split()[0]) if left.first else None
+        old.first, old.last, old.aliases, old.births, old.gender = left.first, left.last, rest, rest_births, guess or old.gender
+        for raws, one, two in ((spellings, new.id, pid), (rest if spellings else [], pid, new.id)):
+            for name in map(parse_name, raws):          # Kurzformen: nicht noch einmal fragen
+                short = {g: f"{' '.join(name.tokens)} ({g})" for g in "mf"}
+                keys = [short[name.gender]] if name.gender else [name.key, *(k for k in short.values() if k in self.decisions)]
+                for key in keys if name.completeness < 2 else ():
+                    self.decisions[key] = [one, two, *(p for p in self.decisions.get(key, ()) if p not in (one, two))]
+        self._clear_caches()
+        return new, self._outdate(self.files_with({pid}))
+
+    def _outdate(self, files: list[FileRecord]) -> int:
+        for f in files:
+            f.outdated = True
+        self._clear_caches()
+        return len(files)
+
+    def _current(self, number: int) -> Person | None:
+        """Person zu einer Nummer, auch wenn sie inzwischen zusammengelegt wurde."""
+        return self.persons.get(number) or next((self.persons.get(f.person) for f in self.former if f.id == number), None)
 
     def forget_other(self) -> None:
         """Firmen, Adressen und weitere Angaben löschen, auch die abgewählten."""
@@ -141,7 +222,7 @@ class Project:
     def _taken(self) -> tuple[set[str], set[str]]:
         """(vergebene Ersatz-Nachnamen, echte Namensteile), einmal berechnet und dann ergänzt."""
         if "_taken_cache" not in self.__dict__:
-            used = {fold(p.fake_last) for p in self.persons.values()} | set(self.retired)
+            used = {fold(p.fake_last) for p in [*self.persons.values(), *self.former]} | set(self.retired)
             real = {t for p in self.persons.values() for t in p.name.tokens}
             self.__dict__["_taken_cache"] = (used, real)
         return self.__dict__["_taken_cache"]
@@ -189,17 +270,21 @@ class Project:
         index = PhraseIndex()
         for person in self.persons.values():
             index.add_name(ParsedName(person.fake_first, person.fake_last), person.id)
+        for f in self.former:
+            index.add_name(ParsedName(f.fake_first, f.fake_last), f.person)
         return index
 
-    def person_by_fake_last(self) -> dict[str, Person]:
-        return {" ".join(ParsedName("", p.fake_last).tokens): p for p in self.persons.values()}
+    def person_by_fake_last(self) -> dict[str, tuple[str, Person]]:
+        """Ersatz-Nachname -> (Ersatz-Vorname, Person)."""
+        found = {f.fake_last: (f.fake_first, self.persons[f.person]) for f in self.former} | {p.fake_last: (p.fake_first, p) for p in self.persons.values()}
+        return {" ".join(ParsedName("", last).tokens): v for last, v in found.items()}
 
     def restore_spans(self, text: str) -> list[tuple[int, int, str]]:
         """Alle Pseudonyme (beide Stile) in einem Text samt echtem Namen."""
         spans = []
         if "_" in text:
             for m in _CODE.finditer(text):
-                if person := self.persons.get(int(m.group(2))):
+                if person := self._current(int(m.group(2))):
                     spans.append((*m.span(), {"Person": person.display, "Vorname": person.first,
                                               "Nachname": person.last}[m.group(1)]))
         full, single = self._fake_lookup()
@@ -220,7 +305,7 @@ class Project:
     def _fake_lookup(self) -> tuple[PhraseIndex, dict[str, int]]:
         if "_fake_cache" not in self.__dict__:
             self.__dict__["_fake_cache"] = (
-                self.fake_index(), {fold(p.fake_last): p.id for p in self.persons.values()})
+                self.fake_index(), {fold(f.fake_last): f.person for f in self.former} | {fold(p.fake_last): p.id for p in self.persons.values()})
         return self.__dict__["_fake_cache"]
 
     @staticmethod
@@ -287,6 +372,7 @@ class ProjectStore:
         data["details"] = [Detail(**d) for d in data.get("details", [])]
         data["companies"] = [Company(**c) for c in data.get("companies", [])]
         data["custom"] = [Field(**f) for f in data.get("custom", [])]
+        data["former"] = [Former(**f) for f in data.get("former", [])]
         data["rules"] = [Rule(**r) for r in data.get("rules", [])]
         data["files"] = {k: FileRecord(**v) for k, v in data.get("files", {}).items()}
         if data.setdefault("revision", 1) < 2:          # die alte Voreinstellung wurde wie eine Entscheidung gemerkt

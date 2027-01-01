@@ -18,7 +18,7 @@ from .blocks import PURPOSE, Block, Span
 from .lexicon import SURNAMES, first_name_gender
 from .names import WORD, PhraseIndex, apply_spans, fold, is_placeholder, locate, parse_name, split_people, words
 from .project import FIRST, FULL, LAST, STYLE_FAKE, Person, Project
-from .resolver import Mentions, NameRef, Resolver
+from .resolver import Mentions, NameRef, Resolver, Spot
 from .tables import COMPANY, NONE, SWAPPED, TABLE_SUFFIXES, TEXT, Table, classify_header, normalize_header
 
 if TYPE_CHECKING:                       # das Sprachmodell wird erst bei Bedarf geladen
@@ -310,7 +310,7 @@ class Scan:
                         if (first or last) and not project.is_code(first) and not project.is_code(last) \
                                 and classify_header(last or first) not in (FIRST, LAST, FULL):
                             raw = f"{last}, {first}" if last and first else last or first
-                            ref = self.mentions.add(raw, label, gender=gender, birth=birth, ordered=True)
+                            ref = self.mentions.add(raw, label, gender=gender, birth=birth, ordered=True, spot=Spot(label, "", table.name, r, frozenset(pair), table))
                             for c, kind, text in ((pair[0], FIRST, first), (pair[1], LAST, last)):
                                 if text:
                                     self.cells.append(CellHit(file, table, r, c, kind, [Segment(text, ref)]))
@@ -335,7 +335,7 @@ class Scan:
                             if name and parse_name(name).key and not project.is_code(name):
                                 ref = self.mentions.add(name, label, ordered="," in name or c in ordered,
                                                         gender=gender if alone else "",
-                                                        birth=birth if alone else "")
+                                                        birth=birth if alone else "", spot=Spot(label, "", table.name, r, frozenset((c,)), table))
                             segments.append(Segment(piece, ref))
                         if any(s.ref for s in segments):
                             self.cells.append(CellHit(file, table, r, c, FULL, segments))
@@ -703,11 +703,11 @@ class Scan:
             if not inside and (hit.sure or hit.key in accepted):
                 from .detect import context
                 hit.ref = mentions.add(hit.raw, str(file.relative), prose=True, gender=hit.gender,
-                                       context=context(hit))
+                                       context=context(hit), spot=Spot(str(file.relative), context(hit, 90)))
         project = self.project.clone()
         remember_columns(project, self.files)
         wanted = {parse_name(n).key for n in self.extra}
-        project.ignored = [k for k in project.ignored if k not in wanted]
+        project.ignored = [k for k in project.ignored if k.split(" (")[0] not in wanted]
         for item in self.suggestions:
             key = parse_name(item.raw).key
             if not item.accepted and item.chosen and key not in project.ignored:
@@ -1330,7 +1330,7 @@ def restore(files: list[SourceFile], project: Project, folder: Path,
     return _export(files, folder, OWN_FOLDERS[1], progress, convert)
 
 
-def _first_names(file: SourceFile, by_last: dict[str, Person]):
+def _first_names(file: SourceFile, by_last: dict[str, tuple[str, Person]]):
     """Getrennte Spalten: Ersatz-Vornamen sind nicht einmalig, daher über den Nachnamen suchen."""
     edits: dict[int, dict[tuple[int, int], str]] = {}
     for n, table in enumerate(file.tables):
@@ -1340,7 +1340,7 @@ def _first_names(file: SourceFile, by_last: dict[str, Person]):
             continue
         for r in range(table.data_start, len(table.rows)):
             name = parse_name((table.text(r, last) or "") + ",")
-            person = by_last.get(" ".join(name.last_tokens))
-            if person and person.first and fold(table.text(r, first) or "") == fold(person.fake_first):
+            fake_first, person = by_last.get(" ".join(name.last_tokens), ("", None))
+            if person and person.first and fold(table.text(r, first) or "") == fold(fake_first):
                 edits.setdefault(n, {})[(r, first)] = person.first
     return edits

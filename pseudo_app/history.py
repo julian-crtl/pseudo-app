@@ -6,14 +6,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-OPEN, DONE, CHANGED, LEAK, FAILED, NO_SOURCE, NO_COPY = (
-    "open", "done", "changed", "leak", "failed", "no_source", "no_copy")
+OPEN, DONE, CHANGED, LEAK, FAILED, NO_SOURCE, NO_COPY, OUTDATED = (
+    "open", "done", "changed", "leak", "failed", "no_source", "no_copy", "outdated")
 
 LABELS = {OPEN: "Noch offen", DONE: "Pseudonymisiert", CHANGED: "Original geändert",
           LEAK: "Enthält noch echte Namen", FAILED: "Nicht verarbeitet",
-          NO_SOURCE: "Original nicht gefunden", NO_COPY: "Kopie nicht gefunden"}
+          NO_SOURCE: "Original nicht gefunden", NO_COPY: "Kopie nicht gefunden",
+          OUTDATED: "Zuordnung geändert"}
 # Diese Zustände brauchen (noch einmal) einen Durchlauf
-PENDING = {OPEN, CHANGED, LEAK, FAILED, NO_COPY}
+PENDING = {OPEN, CHANGED, LEAK, FAILED, NO_COPY, OUTDATED}
 
 
 def digest(data: bytes) -> str:
@@ -34,6 +35,7 @@ class FileRecord:
     person_ids: list[int] = field(default_factory=list)
     leaks: int = 0
     problem: str = ""
+    outdated: bool = False          # Personen wurden zusammengelegt oder getrennt: In der Kopie steht noch das alte Pseudonym
     manual: dict[str, list] = field(default_factory=dict)   # selbst gezogene PDF-Balken je Seite
 
     def state(self) -> str:
@@ -55,7 +57,7 @@ class FileRecord:
             self.modified = info.st_mtime_ns        # nur neu gespeichert oder kopiert, Inhalt gleich
         if not Path(self.target).exists():
             return NO_COPY
-        return LEAK if self.leaks else DONE
+        return LEAK if self.leaks else OUTDATED if self.outdated else DONE
 
     @property
     def when(self) -> str:
@@ -94,7 +96,7 @@ def record(files: dict[str, FileRecord], result, source=None) -> None:
         return
     entry.digest, entry.size, entry.modified = source.digest, source.size, source.modified
     entry.target, entry.done_at = str(result.target), datetime.now().isoformat(timespec="seconds")
-    entry.target_digest = result.target_digest
+    entry.target_digest, entry.outdated = result.target_digest, False
     entry.person_ids, entry.leaks = sorted(result.person_ids), len(result.leaks)
     entry.persons = len(entry.person_ids)
     entry.manual = {str(page): [list(r) for r in bars] for page, bars in source.manual.items() if bars}

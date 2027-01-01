@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import html
 import re
 from pathlib import Path
 
@@ -9,15 +10,15 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton,
     QSizePolicy, QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 from . import address, companies, custom, details, engine, history, pdf, profiles, theme
 from .profiles import Settings
 from .llm import assistant
-from .names import key, locate
+from .names import WORD, fold, key, locate, parse_name
 from .project import STYLE_CODE, STYLE_FAKE, list_projects
-from .resolver import german_date
+from .resolver import NameRef, german_date
 
 
 def label(text: str, name: str = "", wrap: bool = True) -> QLabel:
@@ -865,11 +866,14 @@ class ProfilesDialog(Dialog):
 
 
 class NamesDialog(Dialog):
-    """Bekannte Namen ansehen und löschen. `forget(Nummern, auch_anderes)` löscht und speichert; None = nur ansehen."""
+    """Bekannte Namen ansehen, zusammenlegen, trennen und löschen.
 
-    def __init__(self, parent, project, forget=None):
+    `forget(Nummern, auch_anderes)` löscht und speichert, `regroup(Änderung)` ordnet neu zu und speichert; None = nur ansehen.
+    """
+
+    def __init__(self, parent, project, forget=None, regroup=None):
         super().__init__(parent, "Bekannte Namen", 940)
-        self.project, self.forget = project, forget
+        self.project, self.forget, self.regroup = project, forget, regroup
         self.resize(940, 600)
         self.search = QLineEdit(placeholderText="Name oder Pseudonym suchen")
         self.search.textChanged.connect(lambda _: self._filter())
@@ -881,10 +885,16 @@ class NamesDialog(Dialog):
         self.box.addWidget(self.table, 1)
         self.remove_button = button("Ausgewählte entfernen", self.remove_selected)
         self.all_button = button("Alle entfernen …", self.remove_all)
-        self.hint = label("Zum Entfernen Namen anklicken, mehrere mit gedrückter Strg-Taste." if forget else
-                          "Entfernen geht erst, wenn die laufende Bearbeitung abgeschlossen ist.", "small")
+        self.merge_button = button("Zusammenlegen …", self.merge)
+        self.merge_button.setToolTip("Zwei Einträge sind derselbe Mensch: Mehrere Namen markieren")
+        self.split_button = button("Trennen …", self.split)
+        self.split_button.setToolTip("Unter einem Eintrag stecken zwei Menschen: Einen Namen mit mehreren Schreibweisen oder Geburtsdaten markieren")
+        for b in (self.merge_button, self.split_button, self.remove_button, self.all_button):
+            b.setVisible(forget is not None)
+        self.hint = label("Namen anklicken, mehrere mit gedrückter Strg-Taste. Zum Zusammenlegen mindestens zwei markieren." if forget else
+                          "Ändern und Entfernen geht erst, wenn die laufende Bearbeitung abgeschlossen ist.", "small")
         self.box.addWidget(self.hint)
-        self.box.addLayout(row(self.remove_button, self.all_button, None, button("Schließen", self.accept, True)))
+        self.box.addLayout(row(self.merge_button, self.split_button, self.remove_button, self.all_button, None, button("Schließen", self.accept, True)))
         self._fill()
 
     def _fill(self) -> None:
@@ -919,9 +929,32 @@ class NamesDialog(Dialog):
 
     def _update(self) -> None:
         count = len(self.selected())
-        self.remove_button.setText(f"{count} Namen entfernen" if count > 1 else "Ausgewählten Namen entfernen")
+        self.remove_button.setText(f"{count} Namen entfernen" if count > 1 else "Namen entfernen")
+        self.merge_button.setEnabled(bool(self.regroup and 2 <= count <= 8))
+        self.split_button.setEnabled(bool(self.regroup and count == 1 and self.project.can_split(next(iter(self.selected())))))
         self.remove_button.setEnabled(bool(self.forget and count))
         self.all_button.setEnabled(bool(self.forget and (self.project.persons or self._other())))
+
+    def merge(self) -> None:
+        ids = self.selected()
+        dialog = MergeDialog(self, self.project, sorted(ids))
+        if dialog.exec():
+            self._regrouped(lambda project: project.merge(dialog.keep(), ids), "Zusammengelegt.")
+
+    def split(self) -> None:
+        pid = next(iter(self.selected()))
+        dialog = SplitDialog(self, self.project, pid)
+        if dialog.exec():
+            self._regrouped(lambda project: project.split(pid, *dialog.chosen())[1], "Getrennt.")
+
+    def _regrouped(self, change, done: str) -> None:
+        stale = []
+        if self.regroup(lambda project: stale.append(change(project))):
+            self.project = self.parent().store.project
+            self._fill()
+            count = stale[0]
+            self.hint.setText(done + ("" if not count else f" {'Eine fertige Kopie enthält' if count == 1 else f'{count} fertige Kopien enthalten'} noch die alte Zuordnung. "
+                              f"In der Dateiliste {'ist sie' if count == 1 else 'sind sie'} angekreuzt: Dort einmal neu pseudonymisieren."))
 
     WARNING = ("In schon erstellten Kopien lassen sich diese Pseudonyme danach nicht mehr in die echten Namen zurückübersetzen. "
                "Das lässt sich nicht rückgängig machen.\n\nDie Originale und Kopien selbst bleiben unverändert. Kommt ein Name später "
@@ -948,6 +981,202 @@ class NamesDialog(Dialog):
         if self.forget(ids, other):
             self.project = self.parent().store.project
             self._fill()
+
+
+def _short(text: str, size: int = 70) -> str:
+    return text if len(text) <= size else text[:size - 1] + "…"
+
+
+class MergeDialog(Dialog):
+    """Mehrere Einträge sind derselbe Mensch. Welches Pseudonym gilt weiter?"""
+
+    def __init__(self, parent, project, ids: list[int]):
+        super().__init__(parent, "Zusammenlegen", 620)
+        persons = [project.persons[p] for p in ids]
+        self.box.addWidget(label("Diese Einträge werden zu einer Person. Welches Pseudonym soll sie behalten?"))
+        used = {p.id: [f.relative for f in project.files_with({p.id})] for p in persons}
+        first = max(persons, key=lambda p: (len(used[p.id]), -p.id))
+        self.options: dict[int, QRadioButton] = {}
+        for p in persons:
+            born = f", geb. {', '.join(map(german_date, p.births))}" if p.births else ""
+            files = used[p.id]
+            where = "in keiner fertigen Kopie" if not files else "in " + ", ".join(files[:2]) + (f" und {len(files) - 2} weiteren" if len(files) > 2 else "")
+            # „&“ ist in Knöpfen ein Sonderzeichen
+            text = f"Person_{p.id:03d} oder {p.fake_first} {p.fake_last}\n{_short(p.display + born)}\n{_short(where)}".replace("&", "&&")
+            self.options[p.id] = option = QRadioButton(text)
+            option.setChecked(p is first)
+            self.box.addWidget(option)
+        days = {b for p in persons for b in p.births}
+        if len(days) > 1:
+            self.box.addWidget(label("Die Geburtsdaten sind verschieden. Ist es wirklich derselbe Mensch?", "warntext"))
+        self.box.addWidget(label("Schon erstellte Kopien bleiben lesbar und lassen sich weiter zurückübersetzen.", "small"))
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), button("Zusammenlegen", self.accept, True)))
+
+    def keep(self) -> int:
+        return next(p for p, option in self.options.items() if option.isChecked())
+
+
+class SplitDialog(Dialog):
+    """Unter einem Eintrag stecken zwei Menschen: ankreuzen, was zum anderen gehört."""
+
+    def __init__(self, parent, project, pid: int):
+        person = project.persons[pid]
+        super().__init__(parent, f"„{_short(person.display, 40)}“ trennen", 620)
+        self.person = person
+        self.box.addWidget(label("Kreuze an, was zu einem anderen Menschen gehört. Daraus wird eine neue Person mit eigenem Pseudonym."))
+        self.list = QListWidget()
+        self.list.setObjectName("plain")
+        for kind, values in (("name", person.aliases), ("birth", person.births)):
+            for value in values:
+                item = QListWidgetItem(value if kind == "name" else f"geboren am {german_date(value)}")
+                item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+                item.setCheckState(Qt.CheckState.Unchecked)
+                item.setData(Qt.ItemDataRole.UserRole, (kind, value))
+                self.list.addItem(item)
+        self.list.setMinimumHeight(min(360, 44 * self.list.count() + 8))
+        self.list.itemChanged.connect(lambda _: self._update())
+        self.box.addWidget(self.list, 1)
+        self.result_text = label("", "info")
+        self.box.addWidget(self.result_text)
+        self.box.addWidget(label("In schon erstellten Kopien haben beide noch dasselbe Pseudonym. Die App kreuzt sie in der Dateiliste zum Erneuern an.", "small"))
+        self.ok = button("Trennen", self.accept, True)
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), self.ok))
+        self._update()
+
+    def chosen(self) -> tuple[list[str], list[str]]:
+        """(Schreibweisen, Geburtsdaten) der anderen Person."""
+        items = [self.list.item(i) for i in range(self.list.count())]
+        ticked = [tuple(i.data(Qt.ItemDataRole.UserRole)) for i in items if i.checkState() == Qt.CheckState.Checked]
+        return [v for k, v in ticked if k == "name"], [v for k, v in ticked if k == "birth"]
+
+    def _update(self) -> None:
+        names, births = self.chosen()
+        rest = [a for a in self.person.aliases if a not in names]
+        rest_births = [b for b in self.person.births if b not in births]
+        fine = bool(rest) and bool(names or births and rest_births)
+        self.ok.setEnabled(fine)
+        if fine:
+            self.result_text.setText(f"Person_{self.person.id:03d} behält: {_short(', '.join(rest + [german_date(b) for b in rest_births]), 120)}\n"
+                                     f"Neue Person: {_short(', '.join((names or [self.person.display]) + [german_date(b) for b in births]), 120)}")
+        else:
+            self.result_text.setText("Mindestens eine Schreibweise muss übrig bleiben." if not rest else
+                                     "Mindestens ein Geburtsdatum muss übrig bleiben." if births else "Noch nichts angekreuzt.")
+
+
+# ---- Rückfragen: zwei Personen nebeneinander
+def _marked(name: str, other: str | None) -> str:
+    """Name als HTML. Was im anderen Namen nicht vorkommt, ist hervorgehoben."""
+    if other is None:
+        return html.escape(name)
+    theirs, out, at = {"herr", "herrn", "frau", *map(fold, WORD.findall(other))}, [], 0
+    for m in WORD.finditer(name):
+        word = html.escape(m.group())
+        out += [html.escape(name[at:m.start()]), word if fold(m.group()) in theirs else f'<span style="color:{theme.WARN}">{word}</span>']
+        at = m.end()
+    return "".join(out) + html.escape(name[at:])
+
+
+def person_html(name: str, births: list[str], lines: list[str], spots: list, other: str | None = None, dim: bool = False) -> str:
+    """Eine Seite der Gegenüberstellung: Name, Geburtsdatum, Schreibweisen und Fundstellen."""
+    strong, soft = (theme.FAINT, theme.FAINT) if dim else (theme.TEXT, theme.MUTED)
+    parts = [f'<div style="color:{strong}; font-size:15px; font-weight:600">{_marked(name, None if dim else other)}</div>']
+    if births:
+        parts.append(f'<div style="color:{strong}">geb. {", ".join(map(german_date, births))}</div>')
+    parts += [f'<div style="color:{soft}; font-size:13px">{html.escape(line)}</div>' for line in lines]
+    for spot in spots:
+        text = re.sub("»(.+?)«", r"<b>\1</b>", html.escape(spot.text))
+        parts.append(f'<div style="color:{theme.FAINT}; font-size:12px; margin-top:6px">{html.escape(spot.place)}</div>')
+        if text:
+            parts.append(f'<div style="color:{soft}; font-size:13px">{text}</div>')
+    return "".join(parts)
+
+
+def ref_html(ref: NameRef, other: str | None = None, dim: bool = False) -> str:
+    """Ein Name aus den gerade bearbeiteten Dateien."""
+    spots = ref.spots[:2]
+    more = [f"Kommt {ref.count}-mal vor"] if ref.count > len(spots) else []
+    return person_html(ref.shown, [ref.birth] if ref.birth else [], more, spots, other, dim)
+
+
+def known_html(person, resolver, other: str | None = None, dim: bool = False) -> str:
+    """Eine Person, die schon eine Nummer hat."""
+    spellings = [a for a in person.aliases if parse_name(a).display != person.display]
+    lines = ["Auch geschrieben: " + " | ".join(spellings[:3]) + (" …" if len(spellings) > 3 else "")] if spellings else []
+    spots = resolver.spots(person)[:2]
+    if not spots:
+        files = resolver.earlier_files(person)
+        lines.append("Aus früheren Dateien: " + ", ".join(files[:3]) + (f" und {len(files) - 3} weiteren" if len(files) > 3 else "")
+                     if files else "Aus früheren Dateien bekannt")
+    return person_html(person.display, person.births, lines, spots, other, dim)
+
+
+class PersonDialog(Dialog):
+    """Irgendeine bekannte Person auswählen. `choice`: Nummer der Person oder ein Name, der selbst noch offen ist."""
+
+    def __init__(self, parent, resolver, ref: NameRef):
+        super().__init__(parent, f"Wer ist „{ref.shown}“?", 860)
+        self.resize(860, 580)
+        self.choice: int | NameRef | None = None
+        self.search = QLineEdit(placeholderText="Name, Geburtsdatum oder Datei suchen")
+        self.search.textChanged.connect(lambda _: self._filter())
+        self.search.returnPressed.connect(self._done)
+        self.box.addWidget(self.search)
+        self.table = make_table(["Name", "Geburtsdatum", "Auch geschrieben", "Kommt vor in"], {1: 118})
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.itemSelectionChanged.connect(self._update)
+        self.table.itemDoubleClicked.connect(lambda _: self._done())
+        self.box.addWidget(self.table, 1)
+        self.hint = label("", "small")
+        self.box.addWidget(self.hint)
+        self.ok = button("Diese Person ist es", self._done, True)
+        self.box.addLayout(row(None, button("Abbrechen", self.reject), self.ok))
+        rows = []
+        for p in resolver.project.persons.values():
+            files = [s.file for s in resolver.spots(p)] + resolver.earlier_files(p)
+            rows.append((fold(f"{p.last} {p.first}"), p.id, p.display, ", ".join(map(german_date, p.births)),
+                         " | ".join(a for a in p.aliases if a != p.display), files))
+        for r in resolver.pending():
+            if r is not ref:
+                rows.append((fold(f"{r.name.last} {r.name.first}"), r, r.shown, german_date(r.birth) if r.birth else "",
+                             "Hier ist selbst noch eine Frage offen", sorted(r.files)))
+        rows.sort(key=lambda x: x[0])
+        self.values = [x[1] for x in rows]
+        self.table.setRowCount(len(rows))
+        for r, (_, _, *texts, files) in enumerate(rows):
+            for c, text in enumerate((*texts, ", ".join(dict.fromkeys(files)))):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                if c > 1:
+                    item.setForeground(QColor(theme.MUTED))
+                self.table.setItem(r, c, item)
+        self._filter()
+
+    def _shown(self) -> list[int]:
+        return [r for r in range(self.table.rowCount()) if not self.table.isRowHidden(r)]
+
+    def _filter(self) -> None:
+        wanted = fold(self.search.text()).split()
+        for r in range(self.table.rowCount()):
+            text = " ".join(fold(self.table.item(r, c).text()) for c in range(self.table.columnCount()))
+            self.table.setRowHidden(r, not all(w in text for w in wanted))
+        shown = self._shown()
+        self.table.clearSelection()
+        if wanted and len(shown) == 1:
+            self.table.selectRow(shown[0])
+        self.hint.setText("" if shown else "Niemand gefunden. Bitte anders suchen oder abbrechen und „Eine neue Person“ wählen.")
+        self._update()
+
+    def _picked(self) -> int | None:
+        return next((i.row() for i in self.table.selectionModel().selectedRows() if not self.table.isRowHidden(i.row())), None)
+
+    def _update(self) -> None:
+        self.ok.setEnabled(self._picked() is not None)
+
+    def _done(self) -> None:
+        if (r := self._picked()) is not None:
+            self.choice = self.values[r]
+            self.accept()
 
 
 class NewProjectDialog(Dialog):

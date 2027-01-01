@@ -1,6 +1,7 @@
 """Hauptfenster: Projekt -> Dateien -> Spalten -> Vorschläge -> Namen -> PDF -> Ergebnis."""
 from __future__ import annotations
 
+import html
 import re
 import sys
 import time
@@ -21,14 +22,16 @@ from .llm import assistant
 from .names import locate, parse_name
 from .profiles import Settings
 from .project import BACKUP, FIRST, FULL, LAST, ProjectStore, WrongPassword, back_up, backup_name, data_dir, list_projects, load_backup
-from .resolver import Resolver, german_date
+from .resolver import NameRef, Resolver, german_date
 from .tables import COMPANY, NONE, REMOVE, SWAPPED, TEXT
 from .widgets import (Dialog,
-    DropArea, FileImage, FolderButton, HelpDialog, MissingDialog, NameRow, NamesDialog, NewProjectDialog, OptionsDialog, PageView, ProfilesDialog, PasswordDialog, ReportDialog, RestoreDialog,
-    add_row, ask, button, check_item, choose, label, make_table, row, tool)
+    DropArea, FileImage, FolderButton, HelpDialog, MissingDialog, NameRow, NamesDialog, NewProjectDialog, OptionsDialog, PageView, PersonDialog, ProfilesDialog, PasswordDialog, ReportDialog, RestoreDialog,
+    add_row, ask, button, check_item, choose, known_html, label, make_table, ref_html, row, tool)
 
 APP_NAME = "Pseudonymisierer"
-OTHER_PERSON = "Eine andere Person"
+NEW_PERSON, PICK_PERSON, NO_NAME = "Eine neue Person", "Andere bekannte Person wählen …", "Das ist kein Name"
+PICK, NOBODY = "pick", "nobody"
+CELL_MARGINS = (0, 12, 14, 12)          # Zellen der Rückfragen
 IS_PERSON, IS_COMPANY = "Ist ein Mensch", "Ist eine Firma"
 PAGES = ["start", "files", "columns", "questions", "review", "preview", "result", "work"]
 STEPS = ["Dateien lesen", "Spalten und Inhalte verstehen", "Namen und Firmen suchen", "Kopien speichern"]
@@ -144,7 +147,7 @@ class MainWindow(QMainWindow):
         self.scan: engine.Scan | None = None
         self.resolver: Resolver | None = None
         self.load_errors: list[engine.FileResult] = []
-        self.given: dict[tuple, str] = {}       # schon gegebene Antworten, überleben „Zurück“
+        self.given: dict[tuple, tuple | None] = {}       # schon gegebene Antworten, überleben „Zurück“
         self.restoring = False
         self.auto = False                       # True: nur bei Unsicherheit anhalten
         self.points: list[Point] = []           # offene Punkte neben den Rückfragen zu Personen
@@ -878,7 +881,7 @@ class MainWindow(QMainWindow):
         counts = Counter(self.states.values())
         parts = [f"{counts[s]} {text}" for s, text in (
             (history.OPEN, "offen"), (history.CHANGED, "geändert"), (history.LEAK, "zu prüfen"),
-            (history.FAILED, "nicht verarbeitet"), (history.NO_COPY, "ohne Kopie")) if counts[s]]
+            (history.FAILED, "nicht verarbeitet"), (history.NO_COPY, "ohne Kopie"), (history.OUTDATED, "mit alter Zuordnung")) if counts[s]]
         self.waiting.setText(", ".join(parts) if parts else "Alles erledigt" if records else "")
         self._count_chosen()
         self._show_details()
@@ -1008,19 +1011,28 @@ class MainWindow(QMainWindow):
     def show_names(self) -> None:
         # Mitten in einem Durchlauf hängen Funde an den Personen: dann nur ansehen
         idle = PAGES[self.stack.currentIndex()] in ("files", "result")
-        dialog = NamesDialog(self, self.store.project, self._forget if idle else None)
+        dialog = NamesDialog(self, self.store.project, self._forget if idle else None, self._regroup if idle else None)
         dialog.exec()
 
     def _forget(self, person_ids: set[int], other: bool) -> bool:
         """Namen endgültig aus dem Projekt löschen, auch aus der Sicherungskopie."""
+        def change(project) -> None:
+            project.forget(person_ids)
+            if other:
+                project.forget_other()
+        return self._change_names(change, 2)    # die Sicherungskopie enthält immer die vorletzte Fassung
+
+    def _regroup(self, change) -> bool:
+        """Personen zusammenlegen oder trennen."""
+        return self._change_names(change, 1)
+
+    def _change_names(self, change, saves: int) -> bool:
         project = self.store.project.clone()
-        project.forget(person_ids)
-        if other:
-            project.forget_other()
+        change(project)
         previous, self.store.project = self.store.project, project
         try:
-            self.store.save()
-            self.store.save()                   # die Sicherungskopie enthält immer die vorletzte Fassung
+            for _ in range(saves):
+                self.store.save()
         except OSError as e:
             self.store.project = previous
             QMessageBox.critical(self, "Fehler", f"Das Projekt konnte nicht gespeichert werden: {e.strerror}")
@@ -1028,7 +1040,8 @@ class MainWindow(QMainWindow):
         self.before = self.base = self.scan = self.resolver = None          # frühere Stände enthalten die Namen noch
         self.change_button.hide()
         self.missing_button.hide()
-        self._show_details()
+        self._update_files()
+        self._update_sidebar()
         return True
 
     # ---- Einlesen und Spalten --------------------------------------------
@@ -1325,7 +1338,7 @@ class MainWindow(QMainWindow):
         self.questions = self.resolver.open_questions()
         while self.questions and all(self._earlier_answer(q) is not None for q in self.questions) and self.replay:
             for q in self.questions:            # schon einmal beantwortet, nichts Neues dazugekommen
-                self.resolver.answer(self._earlier_answer(q) or None, q)
+                self._give_answer(q, self._earlier_answer(q))
             self.questions = self.resolver.open_questions()
         if self.questions or self.points:
             self.round += 1
@@ -1343,49 +1356,84 @@ class MainWindow(QMainWindow):
         self.kind_box.setMinimumContentsLength(24)
         self.kind_box.currentIndexChanged.connect(lambda _: self._filter_questions())
         self.same_button = button("Alle: dieselbe Person", lambda: self._answer_shown(True))
-        self.other_button = button("Alle: andere Person", lambda: self._answer_shown(False))
+        self.other_button = button("Alle: neue Person", lambda: self._answer_shown(False))
         self.same_button.setToolTip("Gilt für alle angezeigten Zeilen, bei denen nur eine Person in Frage kommt")
         self.other_button.setToolTip("Gilt für alle angezeigten Zeilen")
         page.body.addLayout(row(self.kind_box, None, self.same_button, self.other_button))
-        self.question_table = make_table(["Name in der Datei", "Ist das …", "Warum unsicher?"], {1: 290}, row_height=56)
-        self.question_table.setWordWrap(True)
+        self.question_table = make_table(["", "", ""], {2: 310}, row_height=56)
+        self.question_table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)      # Zeilen sind unterschiedlich hoch
+        self.question_cells, self.fit_timer = [], QTimer(self, singleShot=True, interval=0)
+        self.fit_timer.timeout.connect(self._fit_questions)
+        self.question_table.horizontalHeader().sectionResized.connect(lambda *_: self.fit_timer.start())
         page.body.addWidget(self.question_table, 1)
         self.question_left = label("", "info", wrap=False)
         self.question_next = button("Weiter", self.questions_done, True)
         page.footer(button("Zurück", self._back_from_questions), self.question_left, None, self.question_next)
         return page
 
-    def _earlier_answer(self, question) -> int | None:
-        """Nummer der früher gewählten Person, 0 = eine andere, None = noch offen."""
-        shown = self.given.get(self._answer_key(question))
-        if shown == OTHER_PERSON:
+    def _earlier_answer(self, question) -> "int | str | NameRef | None":
+        """Früher gewählt: Nummer der Person, 0 = eine neue, NOBODY = kein Name, ein noch offener Name. None = noch nicht beantwortet."""
+        kind, *what = self.given.get(question.ref.identity) or ("",)
+        if kind == "new":
             return 0
-        return next((p.id for p, _ in question.candidates if self._person_text(p) == shown), None) if shown else None
+        if kind == NOBODY:
+            return NOBODY if question.may_be_no_name else None
+        if kind == "ref":
+            return self.resolver.find_ref(what[0])
+        if kind == "person":
+            pid, raw, birth = what
+            found = [p.id for p in self.resolver.project.persons.values() if p.aliases[:1] == [raw] and "".join(p.births[:1]) == birth]
+            return found[0] if len(found) == 1 else pid if pid in found else None
+        return None
 
-    @staticmethod
-    def _person_text(person) -> str:
-        return person.display + (f" (geb. {german_date(person.births[0])})" if person.births else "")
+    def _remember_answer(self, question, value) -> None:
+        if isinstance(value, NameRef):
+            self.given[question.ref.identity] = ("ref", value.identity)
+        elif value == NOBODY:
+            self.given[question.ref.identity] = (NOBODY,)
+        elif value:                             # Nummern können sich beim nächsten Vergleich ändern
+            person = self.resolver.project.persons[value]
+            self.given[question.ref.identity] = ("person", value, "".join(person.aliases[:1]), "".join(person.births[:1]))
+        else:
+            self.given[question.ref.identity] = ("new",) if value == 0 else None
 
-    @staticmethod
-    def _answer_key(question) -> tuple:
-        ref = question.ref
-        return ref.key, ref.birth, ref.prose_file
+    def _give_answer(self, question, value) -> None:
+        if isinstance(value, NameRef):
+            self.resolver.answer_same(value, question)
+        elif value == NOBODY:
+            self.resolver.answer_no_name(question)
+        else:
+            self.resolver.answer(value or None, question)
+
+    def _answer_text(self, value) -> str:
+        if isinstance(value, NameRef):
+            return f"Das ist {value.shown}"
+        person = self.resolver.project.persons[value]
+        return f"Das ist {person.display}" + (f" (geb. {german_date(person.births[0])})" if person.births else "")
 
     def show_questions(self) -> None:
         table, count = self.question_table, len(self.points) + len(self.questions)
         table.setRowCount(0)
         table.setRowCount(count)
+        table.setHorizontalHeaderLabels(["Worum geht es?", "Zum Vergleich", "Deine Entscheidung"] if self.points else
+                                        ["Name in der Datei", "Schon bekannt", "Dieselbe Person?"])
         self.answer_boxes: list[QComboBox] = []
+        self.question_cells: list[tuple] = []           # je Zeile: links, rechts, unter dem Auswahlfeld
+        self.last_index: list[int] = []
+        plain = lambda text, color: f'<div style="color:{color}">{html.escape(text).replace(chr(10), "<br>")}</div>'
         for r, p in enumerate(self.points):
-            self._question_row(r, p.raw, p.reason, p.reason, [*p.options], next(i for i, (_, v) in enumerate(p.options, 1) if v == p.preset))
+            self._question_row(r, plain(p.raw, theme.TEXT), plain(p.reason, theme.MUTED), "", p.raw, [*p.options],
+                               next(i for i, (_, v) in enumerate(p.options, 1) if v == p.preset))
         for r, q in enumerate(self.questions, len(self.points)):
-            raw = q.raw + (f"\ngeb. {german_date(q.ref.birth)}" if q.ref.birth else "")
-            reason = q.category if q.same_name else "\n".join(dict.fromkeys(reason for _, reason in q.candidates))
-            if q.ref.context:
-                reason += f"\n{q.ref.context}"
-            options = [(self._person_text(person), person.id) for person, _ in q.candidates] + [(OTHER_PERSON, 0)]
-            earlier = self.given.get(self._answer_key(q))       # Antwort von vorhin wieder eintragen
-            self._question_row(r, raw, reason, q.text, options, next((i for i, (t, _) in enumerate(options, 1) if t == earlier), 0))
+            options = [(self._answer_text(person.id), person.id) for person, _ in q.candidates]
+            earlier = self._earlier_answer(q)           # Antwort von vorhin wieder eintragen
+            if earlier and earlier != NOBODY and all(earlier != v for _, v in options):
+                options.append((self._answer_text(earlier), earlier))
+            options += [(NEW_PERSON, 0), *([(NO_NAME, NOBODY)] if q.may_be_no_name else []), (PICK_PERSON, PICK)]
+            other = q.candidates[0][0].display if len(q.candidates) == 1 else None
+            self._question_row(r, ref_html(q.ref, other), "", q.category, q.raw, options,
+                               next((i for i, (_, v) in enumerate(options, 1) if earlier is not None and v == earlier), 0))
+            self._show_known(r)
         kinds = Counter(x.category for x in self._entries())
         self.kind_box.blockSignals(True)
         self.kind_box.clear()
@@ -1395,45 +1443,83 @@ class MainWindow(QMainWindow):
         self.kind_box.blockSignals(False)
         self.kind_box.setVisible(len(kinds) > 1)
         for item in (self.same_button, self.other_button):
-            item.setVisible(bool(self.questions))
+            item.setVisible(len(self.questions) > 1)
         self.question_title.setText("Offene Punkte" if self.points else "Rückfragen")
         self.question_info.setText(
-            "Nur hier ist sich die App nicht sicher. Vorschläge sind schon eingetragen." if self.points else
+            "Nur hier ist sich die App nicht sicher. Wo es einen Vorschlag gibt, ist er schon eingetragen." if self.points else
             ("Durch deine Antworten sind noch Fragen dazugekommen. " if self.round > 1 else "") +
-            "Diese Namen ähneln schon bekannten Personen. Gleichartige Fragen kannst du auf einmal beantworten, "
-            "einzelne danach noch ändern.")
+            "Ist links und rechts derselbe Mensch gemeint? Dann bekommen beide Namen dasselbe Pseudonym. "
+            "Was sich im Namen unterscheidet, ist orange.")
         self._filter_questions()
         self._count_open()
         self._go("questions")
+        self._fit_questions()
 
     def _entries(self) -> list:
         """Alle Zeilen der Seite: erst offene Punkte, dann Rückfragen zu Personen."""
         return [*self.points, *self.questions]
 
-    def _question_row(self, r: int, raw: str, reason: str, tip: str, options: list[tuple[str, object]], current: int) -> None:
-        for c, text in ((0, raw), (2, reason)):
-            item = QTableWidgetItem(text)
-            item.setToolTip(tip)
+    def _question_row(self, r: int, left: str, right: str, below: str, name: str, options: list[tuple[str, object]], current: int) -> None:
+        cells = []
+        for c, text in ((0, left), (1, right), (2, below)):
+            text_label = label(text, "small" if c == 2 else "")
+            text_label.setTextFormat(Qt.TextFormat.PlainText if c == 2 else Qt.TextFormat.RichText)
+            text_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+            holder = QWidget()
+            holder.setObjectName("clear")
+            layout = QVBoxLayout(holder)
+            layout.setContentsMargins(*CELL_MARGINS)
+            layout.setSpacing(6)
             if c == 2:
-                item.setForeground(QColor(theme.MUTED))
-            self.question_table.setItem(r, c, item)
+                layout.addWidget(box := self._answer_box(r, name, options, current))
+                text_label.setVisible(bool(below))
+            layout.addWidget(text_label)
+            layout.addStretch()
+            self.question_table.setItem(r, c, QTableWidgetItem())       # zeichnet die Trennlinie
+            self.question_table.setCellWidget(r, c, holder)
+            cells.append(text_label)
+        self.question_cells.append(tuple(cells))
+        self.answer_boxes.append(box)
+        self.last_index.append(current)
+
+    def _answer_box(self, r: int, name: str, options: list[tuple[str, object]], current: int) -> QComboBox:
         box = QComboBox()
         box.setObjectName("cell")
+        box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         box.addItem("Bitte wählen", None)
         for text, value in options:
             box.addItem(text, value)
         box.setCurrentIndex(current)
+        box.setToolTip(box.currentText() if current else "")
         box.currentIndexChanged.connect(lambda _: self._answered(r))
-        box.setAccessibleName(f"{raw}: Bitte wählen")
+        box.setAccessibleName(f"{name}: Bitte wählen")
         box.wheelEvent = lambda event: event.ignore()       # beim Scrollen nichts verstellen
-        holder = QWidget()
-        holder.setObjectName("clear")
-        layout = QHBoxLayout(holder)
-        layout.setContentsMargins(0, 0, 14, 0)
-        layout.addWidget(box)
-        self.question_table.setCellWidget(r, 1, holder)
-        self.question_table.setRowHeight(r, max(56, 38 + 20 * max(raw.count("\n"), reason.count("\n")) + (20 if len(reason) > 70 else 0)))
-        self.answer_boxes.append(box)
+        return box
+
+    def _show_known(self, r: int) -> None:
+        """Rechte Seite: wer gemeint sein könnte. Nach der Antwort treten die übrigen zurück."""
+        q, value = self.questions[r - len(self.points)], self.answer_boxes[r].currentData()
+        parts = []
+        candidates = [p for p, _ in q.candidates]
+        picked = bool(value) and value != NOBODY and all(p.id != value for p in candidates)      # selbst herausgesucht
+        if picked:
+            parts.append(ref_html(value, q.raw) if isinstance(value, NameRef) else known_html(self.resolver.project.persons[value], self.resolver, q.raw))
+        candidates.sort(key=lambda p: p.id != value)
+        parts += [known_html(p, self.resolver, q.raw, value is not None and p.id != value) for p in candidates[:3]]
+        if len(candidates) > 3:
+            parts.append(f'<div style="color:{theme.MUTED}">und {len(candidates) - 3} weitere im Auswahlfeld</div>')
+        reason = q.category if q.same_name else "\n".join(dict.fromkeys(reason for _, reason in q.candidates))
+        self.question_cells[r][2].setText("Von dir ausgewählt" if picked else "Bleibt stehen und wird künftig nicht mehr gefragt" if value == NOBODY else reason)
+        self.question_cells[r][1].setText('<div style="font-size:9px">&nbsp;</div>'.join(parts))
+
+    def _fit_questions(self, rows: list[int] | None = None) -> None:
+        """Zeilenhöhe nach dem Inhalt, auch wenn das Fenster schmaler wird."""
+        left, top, right, bottom = CELL_MARGINS
+        for r in range(len(self.question_cells)) if rows is None else rows:
+            heights = [0 if c == 2 and not cell.text() else cell.heightForWidth(self.question_table.columnWidth(c) - left - right)
+                       for c, cell in enumerate(self.question_cells[r])]
+            heights[2] += self.answer_boxes[r].sizeHint().height() + (6 if heights[2] else 0)
+            self.question_table.setRowHeight(r, max(heights) + top + bottom + 2)
 
     def _filter_questions(self) -> None:
         kind = self.kind_box.currentData()
@@ -1448,16 +1534,44 @@ class MainWindow(QMainWindow):
             if same and len(q.candidates) != 1:
                 skipped += self.answer_boxes[r].currentIndex() == 0
                 continue
-            self.answer_boxes[r].setCurrentIndex(1 if same else self.answer_boxes[r].count() - 1)
+            self.answer_boxes[r].setCurrentIndex(1 if same else self.answer_boxes[r].findText(NEW_PERSON))
         self._count_open()
         if skipped:
             self.question_left.setText(f"{self.question_left.text()}, bei {skipped} kommen mehrere Personen in Frage")
 
     def _answered(self, index: int) -> None:
         box = self.answer_boxes[index]
+        if box.currentData() == PICK:
+            self._select_quietly(box, self.last_index[index])       # gilt, falls die Auswahl abgebrochen wird
+            QTimer.singleShot(0, lambda: self.pick_person(index))
+            return
+        self.last_index[index] = box.currentIndex()
+        box.setToolTip(box.currentText() if box.currentIndex() else "")
         if index >= len(self.points):
-            self.given[self._answer_key(self.questions[index - len(self.points)])] = box.currentText() if box.currentIndex() else ""
+            self._remember_answer(self.questions[index - len(self.points)], box.currentData())
+            self._show_known(index)
+            self._fit_questions([index])
         self._count_open()
+
+    @staticmethod
+    def _select_quietly(box: QComboBox, index: int) -> None:
+        box.blockSignals(True)
+        box.setCurrentIndex(index)
+        box.blockSignals(False)
+
+    def pick_person(self, index: int) -> None:
+        """Jemanden wählen, den die App nicht vorgeschlagen hat."""
+        box, question = self.answer_boxes[index], self.questions[index - len(self.points)]
+        dialog = PersonDialog(self, self.resolver, question.ref)
+        if not dialog.exec() or dialog.choice is None:
+            return
+        at = next((i for i in range(1, box.count()) if box.itemData(i) == dialog.choice), 0)
+        if not at:
+            at = box.findText(NEW_PERSON)
+            box.blockSignals(True)
+            box.insertItem(at, self._answer_text(dialog.choice), dialog.choice)
+            box.blockSignals(False)
+        box.setCurrentIndex(at)
 
     def _count_open(self) -> None:
         left = sum(1 for box in self.answer_boxes if box.currentIndex() == 0)
@@ -1469,7 +1583,7 @@ class MainWindow(QMainWindow):
             self._points_done([box.currentData() for box in self.answer_boxes[:len(self.points)]])
             return
         for q, box in zip(self.questions, self.answer_boxes):
-            self.resolver.answer(box.currentData() or None, q)
+            self._give_answer(q, box.currentData())
         self._ask_open()
 
     def _back_from_questions(self) -> None:

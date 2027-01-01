@@ -87,7 +87,7 @@ def test_open_points(start, tmp_path, monkeypatch):
     column, person = w.answer_boxes
     assert column.currentText() == "Ganzer Name"
     column.setCurrentIndex(column.findData(ui.NONE))
-    person.setCurrentIndex(person.count() - 1)
+    person.setCurrentIndex(person.findText(ui.NEW_PERSON))
     w.questions_done()
     wait_for(app, lambda: go.page() == "result")
     assert go.visited == ["questions", "result"]            # keine zweite Runde

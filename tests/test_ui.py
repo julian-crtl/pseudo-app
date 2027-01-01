@@ -527,7 +527,7 @@ def test_many_questions_at_once(window, tmp_path):
     w.kind_box.setCurrentIndex(0)
     for q, box in zip(w.questions, w.answer_boxes):
         if box.currentIndex() == 0:
-            box.setCurrentIndex(box.findText("Max Jost") if "Jost" in q.raw else box.count() - 1)
+            box.setCurrentIndex(box.findText("Das ist Max Jost") if "Jost" in q.raw else box.findText(ui.NEW_PERSON))
     w.questions_done()
     assert ui.PAGES[w.stack.currentIndex()] == "review" and w.review.rowCount() == 13
 
@@ -893,7 +893,7 @@ def test_help_report_and_backup(window, tmp_path, monkeypatch):
         for r in range(d.list.count()):
             d.list.setCurrentRow(r)
             texts.append(d.view.toPlainText())
-        seen["help"] = d.list.count() == 8 and all(len(t) > 100 and "**" not in t for t in texts)
+        seen["help"] = d.list.count() == 9 and all(len(t) > 100 and "**" not in t for t in texts)
         d.accept()
     QTimer.singleShot(50, read)
     next(b for b in w.sidebar.findChildren(widgets.QPushButton) if b.text() == "Anleitung").click()

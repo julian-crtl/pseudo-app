@@ -24,6 +24,18 @@ Unter „Optionen“ → „Eigene Angaben“ benennst du, was zusätzlich erset
 
 Nummern und Codes werden zuverlässiger erkannt als Angaben wie „Beruf“ oder „Hobby“.
 
+# Rückfragen beantworten
+Ähneln sich zwei Namen, fragt die App nach. Links steht der Name aus deiner Datei, rechts die Person, die schon bekannt ist. Darunter siehst du, wo beide vorkommen.
+
+- **Das ist …:** Beide Namen gehören zu einem Menschen und bekommen dasselbe Pseudonym.
+- **Eine neue Person:** Es sind zwei verschiedene Menschen. Der Name bekommt ein eigenes Pseudonym.
+- **Andere bekannte Person wählen …:** Gemeint ist jemand, den die App nicht vorgeschlagen hat. Du suchst die Person in einer Liste.
+- **Das ist kein Name:** Das Wort bleibt stehen, und die App fragt in diesem Projekt nicht mehr danach. „Herr“ oder „Frau“ mit diesem Wort wird weiterhin ersetzt.
+
+Im Zweifel ist „Eine neue Person“ die vorsichtigere Wahl: Dann werden keine Angaben zweier Menschen vermischt.
+
+**Falsch zugeordnet?** Öffne „Bekannte Namen“. Mit **Zusammenlegen** werden zwei Einträge zu einer Person, mit **Trennen** wird aus einem Eintrag zwei. Betroffene Dateien kreuzt die App in der Dateiliste an, damit du sie neu pseudonymisieren kannst.
+
 # Ergebnis und Ampel
 - **Keine Auffälligkeiten:** Die Endkontrolle hat nichts gefunden. Eine Garantie ist das nicht.
 - **Bitte ansehen:** Es gibt etwas zu prüfen, zum Beispiel einen Scan mit Handschrift.

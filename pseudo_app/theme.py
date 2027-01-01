@@ -23,7 +23,7 @@ SELECTION_BLUE = "#2f7de1"
 
 # Zustand -> (Farbe, gefüllter Punkt?)
 STATES = {history.DONE: (ACCENT, True), history.OPEN: (MUTED, False), history.CHANGED: (WARN, True),
-          history.NO_COPY: (WARN, False), history.NO_SOURCE: (FAINT, False),
+          history.NO_COPY: (WARN, False), history.OUTDATED: (WARN, True), history.NO_SOURCE: (FAINT, False),
           history.LEAK: (ERROR, True), history.FAILED: (ERROR, False)}
 
 _ICONS = {

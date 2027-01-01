@@ -171,6 +171,21 @@ class Table:
             return str(int(value) if value == int(value) else value)
         return self.text(row, col)
 
+    def about(self, row: int, skip: set[int] = frozenset(), limit: int = 4) -> list[str]:
+        """Was sonst noch in der Zeile steht ("Ort: Ulm"), damit man Menschen auseinanderhalten kann. Persönliches zuerst."""
+        header = self.rows[self.header_row] if self.header_row >= 0 else []
+        telling = {*self.detail_cols, *self.address_cols.values()}
+        found = []
+        for c, value in enumerate(self.rows[row]):
+            if c in skip or c == self.birth_col or value is None or isinstance(value, bool):
+                continue
+            shown = value.strftime("%d.%m.%Y") if isinstance(value, (date, datetime)) else self.shown(row, c) or ""
+            shown = re.sub(r"\s+", " ", shown).strip()
+            if shown:
+                title = str(header[c]).strip() if c < len(header) and header[c] is not None else ""
+                found.append((c not in telling, c, (f"{title}: " if title else "") + (shown if len(shown) <= 60 else shown[:59] + "…")))
+        return [text for _, c, text in sorted(sorted(found)[:limit], key=lambda f: f[1])]
+
     def purposes(self, row: int) -> list[tuple[str, list[tuple[int, int, int]]]]:
         """Beide Lesarten: Ein Leerzeichen genau an der Trennstelle geht beim Export verloren."""
         tight, loose = self.purpose(row), self.purpose(row, loose=True)

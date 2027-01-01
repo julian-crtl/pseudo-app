@@ -12,6 +12,31 @@ from .names import ParsedName, parse_name, similarity_reason
 from .project import Person, Project
 
 
+SPOTS = 3           # so viele Fundstellen merkt sich die App je Name
+
+
+@dataclass(frozen=True)
+class Spot:
+    """Eine Fundstelle als Entscheidungshilfe: ein Satz oder eine Tabellenzeile. Wird nicht gespeichert."""
+    file: str
+    sentence: str = ""
+    sheet: str = ""
+    row: int = -1
+    cols: frozenset[int] = frozenset()      # hier steht der Name selbst
+    table: object = field(default=None, compare=False)
+
+    @property
+    def place(self) -> str:
+        if self.table is None:
+            return self.file
+        sheet = "" if self.file.lower().endswith(".csv") else f", {self.sheet}"
+        return f"{self.file}{sheet}, Zeile {self.row + 1}"
+
+    @property
+    def text(self) -> str:
+        return self.sentence or (" · ".join(self.table.about(self.row, self.cols)) if self.table is not None else "")
+
+
 @dataclass(eq=False)
 class NameRef:
     """Eine Namensangabe, die überall dieselbe Person meint. `pid` setzt der Resolver."""
@@ -25,12 +50,20 @@ class NameRef:
     pid: int | None = None
     context: str = ""               # Beispielsatz für die Rückfrage
     ordered: bool = False           # sicher, was Vor- und was Nachname ist
+    spots: list[Spot] = field(default_factory=list)     # die ersten Fundstellen
+    same_as: "NameRef | None" = None        # laut Nutzer dieselbe Person wie dieser noch offene Name
+    others: list[int] | None = None         # dabei abgelehnte Personen
 
     @property
     def key(self) -> str:
         """Wie name.key, aber "Müller" aus "Herr Müller" bleibt von "Frau Müller" getrennt."""
         short = self.name.completeness == 0 and self.gender
         return f"{' '.join(self.name.tokens)} ({self.gender})" if short else self.name.key
+
+    @property
+    def identity(self) -> tuple:
+        """Bleibt gleich, wenn die Namen noch einmal verglichen werden."""
+        return self.key, self.birth, self.prose_file
 
     @property
     def shown(self) -> str:
@@ -58,7 +91,7 @@ class Mentions:
         self.refs: dict[tuple, NameRef] = {}
 
     def add(self, raw: str, file: str = "", prose: bool = False, gender: str = "",
-            birth: str = "", context: str = "", ordered: bool = False) -> NameRef:
+            birth: str = "", context: str = "", ordered: bool = False, spot: Spot | None = None) -> NameRef:
         name = parse_name(raw)
         gender = name.gender or gender
         scope, group_gender = "", ""
@@ -74,6 +107,8 @@ class Mentions:
         ref.gender = ref.gender or gender
         ref.context = ref.context or context
         ref.ordered = ref.ordered or ordered
+        if spot is not None and len(ref.spots) < SPOTS and spot not in ref.spots:
+            ref.spots.append(spot)
         return ref
 
 
@@ -84,6 +119,12 @@ class Question:
     candidates: list[tuple[Person, str]]    # (Person, Grund)
     same_name: bool = False                 # gleicher Name, anderes Geburtsdatum
     ref: "NameRef | None" = None
+
+    @property
+    def may_be_no_name(self) -> bool:
+        """Nicht anbieten, wenn eine bekannte Person genauso heißt: Der Name würde dann trotzdem überall ersetzt."""
+        mine = sorted(self.ref.name.tokens) if self.ref else []
+        return not self.same_name and all(sorted(parse_name(n).tokens) != mine for p, _ in self.candidates for n in (p.display, *p.aliases))
 
     @property
     def category(self) -> str:
@@ -109,14 +150,18 @@ class Resolver:
             for name in self._names(person):
                 self._index(name, person.id)
         self._in_file: dict[str, set[int]] = defaultdict(set)
+        self._refs: dict[int, list[NameRef]] = defaultdict(list)        # Person -> Namensangaben aus diesem Durchgang
         self._ordered: set[int] = set()         # Personen, deren Vor- und Nachname sicher sind
-        ignored = set(self.project.ignored)
         # Vollständige, häufige Namen zuerst: sie sind der Maßstab für die übrigen.
         self._open = sorted((r for r in mentions.refs.values()
-                             if r.name.key and r.name.key not in ignored),
+                             if r.name.key and not self._ignored(r)),
                             key=lambda r: (-r.name.completeness, not r.birth, -r.count))
         self._queue = list(self._open)
         self._question: Question | None = None
+
+    def _ignored(self, ref: NameRef) -> bool:
+        """„Winter“ ist kein Name: das gilt nicht für „Herrn Winter“."""
+        return ref.key in self.project.ignored
 
     @staticmethod
     def _names(person: Person) -> list[ParsedName]:
@@ -130,7 +175,8 @@ class Resolver:
                 self._by_token[token].add(pid)
 
     def _assign(self, ref: NameRef, person: Person) -> None:
-        ref.pid = person.id
+        ref.pid, ref.same_as = person.id, None
+        self._refs[person.id].append(ref)
         if ref.ordered:
             self._ordered.add(person.id)
         first = ref.name.first_tokens
@@ -238,11 +284,34 @@ class Resolver:
 
         Was einem noch offenen Namen ähnelt, wartet auf dessen Antwort und kommt in der nächsten Runde.
         """
+        while True:
+            before = len(self._open)
+            questions = self._round()
+            if questions or not self._open:
+                return questions
+            if len(self._open) == before:       # nur noch gegenseitige Verweise: gemeinsam eine neue Person
+                ref = next(r for r in self._open if r.same_as is not None)
+                self._open.remove(ref)
+                self._assign(ref, self._new(ref))
+
+    def _round(self) -> list[Question]:
         questions: list[Question] = []
         waiting: dict[str, list[NameRef]] = defaultdict(list)
         keys: dict[str, NameRef] = {}
         still_open = []
         for ref in self._open:
+            if ref.same_as is not None:
+                if ref.same_as.pid is not None:
+                    pid = ref.same_as.pid
+                    if ref.others is not None:
+                        self.project.decisions[ref.key] = [pid, *(p for p in ref.others if p != pid)]
+                    self._assign(ref, self.project.persons[pid])
+                    continue
+                still_open.append(ref)          # wartet auf die Antwort zum anderen Namen
+                keys[ref.name.key] = ref
+                for token in ref.name.tokens:
+                    waiting[token].append(ref)
+                continue
             decision = self._decide(ref)
             if not isinstance(decision, Question) and self._depends(ref, waiting, keys):
                 still_open.append(ref)
@@ -266,7 +335,7 @@ class Resolver:
         near = [w for token in ref.name.tokens for w in waiting.get(token, ())]
         near += [keys[k] for k, _, _ in process.extract(ref.name.key, keys.keys(), limit=5,
                                                         scorer=Levenshtein.distance, score_cutoff=2)]
-        return any(w.name.key == ref.name.key or similarity_reason(ref.name, w.name) for w in near)
+        return any(w.name.key == ref.name.key or similarity_reason(ref.name, w.name) for w in near if w.same_as is not ref)
 
     def next_question(self) -> Question | None:
         """Wie open_questions(), aber einzeln und in fester Reihenfolge."""
@@ -297,12 +366,46 @@ class Resolver:
         self._question = None
         self._open.remove(ref)
 
+    def answer_same(self, other: NameRef, question: Question) -> None:
+        """Dieselbe Person wie ein Name, der selbst noch offen ist."""
+        assert question.ref is not None
+        if other.pid is not None or other is question.ref:
+            self.answer(other.pid, question)
+        else:
+            question.ref.same_as = other
+            question.ref.others = None if question.same_name else sorted(p.id for p, _ in question.candidates)
+
+    def answer_no_name(self, question: Question) -> None:
+        """Gar kein Name: bleibt stehen, auch künftig."""
+        assert question.ref is not None
+        self._ignore(question.ref)
+        self._question = None
+        self._open.remove(question.ref)
+
+    def _ignore(self, ref: NameRef) -> None:
+        ref.pid = ref.same_as = None
+        if ref.key not in self.project.ignored:
+            self.project.ignored.append(ref.key)
+
+    def pending(self) -> list[NameRef]:
+        """Namen, deren Zuordnung noch offen ist."""
+        return list(self._open)
+
+    def find_ref(self, identity: tuple) -> NameRef | None:
+        return next((r for r in self._queue if r.identity == identity), None)
+
+    def spots(self, person: Person) -> list[Spot]:
+        """Fundstellen einer Person in den gerade bearbeiteten Dateien."""
+        return list(dict.fromkeys(s for ref in self._refs.get(person.id, ()) for s in ref.spots))
+
+    def earlier_files(self, person: Person) -> list[str]:
+        """Früher bearbeitete Dateien, in denen die Person vorkam."""
+        return [f.relative for f in self.project.files.values() if person.id in f.person_ids]
+
     def exclude(self, person_ids: set[int]) -> None:
         """Diese neuen Einträge sind keine Namen: nicht ersetzen, künftig überspringen."""
         for ref in self._queue:
             if ref.pid in person_ids:
-                ref.pid = None
-                if ref.name.key not in self.project.ignored:
-                    self.project.ignored.append(ref.name.key)
+                self._ignore(ref)
         for pid in person_ids:
             self.project.persons.pop(pid, None)
