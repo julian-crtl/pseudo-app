@@ -40,6 +40,8 @@ Im Zweifel ist „Eine neue Person“ die vorsichtigere Wahl: Dann werden keine 
 - **Nur offene zeigen** blendet alles Beantwortete aus. Die zuletzt beantwortete Zeile bleibt stehen, falls du dich verklickt hast.
 - **Offene: dieselbe Person** und **Offene: neue Person** beantworten alle angezeigten Zeilen, die noch offen sind. Was du einzeln gewählt hast, bleibt. Passen mehrere Personen, bleibt die Zeile bei „dieselbe Person“ offen. Mit **Rückgängig** nimmst du die gemeinsamen Antworten zurück.
 
+**Unterbrochen?** Deine Antworten werden laufend verschlüsselt gesichert. Schließt du die App oder stürzt sie ab, pseudonymisiere dieselben Dateien einfach noch einmal: Die Antworten sind dann schon eingetragen. Hat sich eine Datei inzwischen geändert, fragt die App neu.
+
 **Falsch zugeordnet?** Öffne „Bekannte Namen“. Mit **Zusammenlegen** werden zwei Einträge zu einer Person, mit **Trennen** wird aus einem Eintrag zwei. Betroffene Dateien kreuzt die App in der Dateiliste an, damit du sie neu pseudonymisieren kannst.
 
 # Ergebnis und Ampel

@@ -33,6 +33,7 @@ FULL, FIRST, LAST = "full", "first", "last"
 _CODE = re.compile(r"(Person|Vorname|Nachname)_(\d{3,})(?!\d)")
 _FAKE_WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 _CODE_PREFIX = {FULL: "Person", FIRST: "Vorname", LAST: "Nachname"}
+_DRAFT = b"antworten"
 _SCRYPT = {"n": 2 ** 16, "r": 8, "p": 1}
 
 
@@ -399,6 +400,45 @@ class ProjectStore:
         if self.path.exists():      # letzte Fassung als Sicherheitskopie behalten
             shutil.copy2(self.path, self.path.with_suffix(".bak"))
         os.replace(tmp, self.path)
+
+    # ---- Antworten eines noch nicht fertigen Durchlaufs, verschlüsselt neben dem Projekt
+    @property
+    def _draft_path(self) -> Path:
+        return self.path.with_suffix(".antworten")
+
+    def _drafts(self) -> dict[str, dict]:
+        """Dateien (Prüfsumme) -> Antworten. Nicht lesbar = keine: Dann wird eben noch einmal gefragt."""
+        try:
+            doc = json.loads(self._draft_path.read_text("utf-8"))
+            found = json.loads(AESGCM(self._key).decrypt(base64.b64decode(doc["nonce"]), base64.b64decode(doc["data"]), _DRAFT))
+            return found if isinstance(found, dict) else {}
+        except (OSError, ValueError, KeyError, TypeError, InvalidTag):
+            return {}
+
+    def draft(self, files: str) -> dict:
+        return self._drafts().get(files, {})
+
+    def save_draft(self, files: str, answers: dict) -> None:
+        """Leere `answers` löschen den Eintrag. Die Projektdatei und ihre Sicherheitskopie bleiben unberührt."""
+        drafts = self._drafts()
+        drafts.pop(files, None)
+        if answers:
+            drafts[files] = answers
+        if not drafts:
+            self.forget_drafts()
+            return
+        nonce = secrets.token_bytes(12)
+        plain = json.dumps(dict(list(drafts.items())[-5:]), ensure_ascii=False).encode("utf-8")
+        data = AESGCM(self._key).encrypt(nonce, plain, _DRAFT)
+        tmp = self.path.with_suffix(".antworten.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"nonce": base64.b64encode(nonce).decode(), "data": base64.b64encode(data).decode()}, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self._draft_path)
+
+    def forget_drafts(self) -> None:
+        self._draft_path.unlink(missing_ok=True)
 
 
 # ---- Sicherung -----------------------------------------------------------

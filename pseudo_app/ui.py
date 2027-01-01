@@ -1,6 +1,7 @@
 """Hauptfenster: Projekt -> Dateien -> Spalten -> Vorschläge -> Namen -> PDF -> Ergebnis."""
 from __future__ import annotations
 
+import hashlib
 import html
 import re
 import sys
@@ -150,6 +151,11 @@ class MainWindow(QMainWindow):
         self.resolver: Resolver | None = None
         self.load_errors: list[engine.FileResult] = []
         self.given: dict[tuple, tuple | None] = {}       # schon gegebene Antworten, überleben „Zurück“
+        self.draft_store, self.draft_key = None, ""         # wohin die Antworten dieses Durchlaufs gesichert werden
+        self.draft: dict[str, dict] = {"people": {}, "points": {}}
+        self.restored = 0                       # so viele Antworten stammen aus einem abgebrochenen Durchlauf
+        self.draft_timer = QTimer(self, singleShot=True, interval=300)
+        self.draft_timer.timeout.connect(self._save_draft)
         self.restoring = False
         self.auto = False                       # True: nur bei Unsicherheit anhalten
         self.points: list[Point] = []           # offene Punkte neben den Rückfragen zu Personen
@@ -388,6 +394,7 @@ class MainWindow(QMainWindow):
             else:
                 event.ignore()
                 return
+        self._flush_draft()
         assistant.stop()
         super().closeEvent(event)
 
@@ -480,6 +487,8 @@ class MainWindow(QMainWindow):
         return page
 
     def show_start(self) -> None:
+        self._flush_draft()
+        self.draft_store = None
         self.store, self.files, self.scan, self.resolver = None, [], None, None
         self.paths, self.restoring, self.given, self.base = [], False, {}, None
         known = bool(list_projects())
@@ -1022,7 +1031,10 @@ class MainWindow(QMainWindow):
             project.forget(person_ids)
             if other:
                 project.forget_other()
-        return self._change_names(change, 2)    # die Sicherungskopie enthält immer die vorletzte Fassung
+        done = self._change_names(change, 2)    # die Sicherungskopie enthält immer die vorletzte Fassung
+        if done:
+            self.store.forget_drafts()          # auch angefangene Antworten enthalten Namen
+        return done
 
     def _regroup(self, change) -> bool:
         """Personen zusammenlegen oder trennen."""
@@ -1088,9 +1100,12 @@ class MainWindow(QMainWindow):
                 file.manual = {int(n): [tuple(r) for r in bars] for n, bars in entry.manual.items()}
         if not self.files:
             self._finished([])
-        elif self.restoring:
+            return
+        if self.restoring:
             self._export_restore()
-        elif any(f.tables for f in self.files) and not self.auto:
+            return
+        self._load_draft()
+        if any(f.tables for f in self.files) and not self.auto:
             self.show_columns()
         else:
             self.search_names()
@@ -1325,6 +1340,53 @@ class MainWindow(QMainWindow):
         dialog.box.addLayout(row(None, button("Schließen", dialog.accept, True)))
         dialog.exec()
 
+    # ---- Antworten sichern
+    def _load_draft(self) -> None:
+        """Antworten aus einem abgebrochenen Durchlauf mit genau diesen Dateien. Andere Dateien könnten andere Menschen meinen."""
+        self._flush_draft()
+        self.draft_store = self.store
+        self.draft_key = hashlib.sha256("".join(sorted(f.digest for f in self.files)).encode()).hexdigest()
+        saved = self.store.draft(self.draft_key)
+        plain = lambda x: tuple(plain(y) for y in x) if isinstance(x, list) else x
+        people = {plain(who): plain(answer) for who, answer in saved.get("people", [])}
+        points = {plain(what): value for what, value in saved.get("points", [])}
+        self.draft, self.restored = {"people": people, "points": points}, len(people) + len(points)
+        self.given.update(people)
+
+    def _keep_draft(self, kind: str, what: tuple, value) -> None:
+        """Antwort merken und gleich darauf sichern. Beim nachträglichen Ändern gibt es schon fertige Kopien: dann nicht."""
+        if self.base is not None or self.draft_store is None:
+            return
+        self.draft[kind][what] = value
+        if value is None:
+            del self.draft[kind][what]
+        if not self.draft_timer.isActive():
+            self.draft_timer.start()
+
+    def _flush_draft(self) -> None:
+        if self.draft_timer.isActive():
+            self.draft_timer.stop()
+            self._save_draft()
+
+    def _save_draft(self) -> None:
+        answers = {kind: list(found.items()) for kind, found in self.draft.items() if found}
+        try:
+            self.draft_store.save_draft(self.draft_key, answers)
+        except OSError as e:
+            self.draft_store = None             # nur einmal melden
+            QMessageBox.warning(self, "Antworten sichern", "Deine Antworten konnten nicht zwischengespeichert werden. Du kannst weiterarbeiten, "
+                                                           f"schließe die App aber erst, wenn die Kopien fertig sind. ({e.strerror})")
+
+    def _drop_draft(self) -> None:
+        """Fertig: Die Entscheidungen stehen jetzt im Projekt."""
+        self.draft_timer.stop()
+        self.draft = {"people": {}, "points": {}}
+        if self.draft_store is not None:
+            try:
+                self.draft_store.save_draft(self.draft_key, {})
+            except OSError as e:
+                diagnose.record(e)              # schadet nicht: verschlüsselt und gilt nur für genau diese Dateien
+
     # ---- Rückfragen und Namen --------------------------------------------
     def compare_names(self, replay: bool = True) -> None:
         self.replay = replay                    # False: frühere Antworten noch einmal zeigen
@@ -1405,6 +1467,7 @@ class MainWindow(QMainWindow):
             self.given[question.ref.identity] = ("person", value, "".join(person.aliases[:1]), "".join(person.births[:1]))
         else:
             self.given[question.ref.identity] = ("new",) if value == 0 else None
+        self._keep_draft("people", question.ref.identity, self.given[question.ref.identity])
 
     def _give_answer(self, question, value) -> None:
         if isinstance(value, NameRef):
@@ -1433,8 +1496,9 @@ class MainWindow(QMainWindow):
         self._mark(-1)
         plain = lambda text, color: f'<div style="color:{color}">{html.escape(text).replace(chr(10), "<br>")}</div>'
         for r, p in enumerate(self.points):
+            values, earlier = [v for _, v in p.options], self.draft["points"].get((p.category, p.raw))
             self._question_row(r, plain(p.raw, theme.TEXT), plain(p.reason, theme.MUTED), "", p.raw, [*p.options],
-                               next(i for i, (_, v) in enumerate(p.options, 1) if v == p.preset))
+                               1 + values.index(earlier if earlier in values else p.preset))
         for r, q in enumerate(self.questions, len(self.points)):
             options = [(self._answer_text(person.id), person.id) for person, _ in q.candidates]
             earlier = self._earlier_answer(q)           # Antwort von vorhin wieder eintragen
@@ -1463,6 +1527,8 @@ class MainWindow(QMainWindow):
             ("Durch deine Antworten sind noch Fragen dazugekommen. " if self.round > 1 else "") +
             "Ist links und rechts derselbe Mensch gemeint? Dann bekommen beide Namen dasselbe Pseudonym. "
             "Was sich im Namen unterscheidet, ist orange.")
+        if self.restored and self.replay and self.round == 1 and (back := sum(box.currentIndex() > 0 for box in self.answer_boxes[len(self.points):])):
+            self.question_info.setText(f"{'Eine Antwort ist' if back == 1 else f'{back} Antworten sind'} vom letzten Mal noch eingetragen. " + self.question_info.text())
         self._filter_questions()
         self._count_open()
         self._go("questions")
@@ -1637,6 +1703,9 @@ class MainWindow(QMainWindow):
             self._remember_answer(self.questions[index - len(self.points)], box.currentData())
             self._show_known(index)
             self._fit_questions([index])
+        else:
+            point = self.points[index]
+            self._keep_draft("points", (point.category, point.raw), box.currentData())
         if self.filling:                        # gemeinsame Antwort: Anzeige folgt am Ende
             return
         self.filled.discard(index)
@@ -1674,6 +1743,7 @@ class MainWindow(QMainWindow):
             item.setEnabled(left > 0)
 
     def questions_done(self) -> None:
+        self._flush_draft()
         if self.points:
             self._points_done([box.currentData() for box in self.answer_boxes[:len(self.points)]])
             return
@@ -2176,6 +2246,8 @@ class MainWindow(QMainWindow):
             for result in self.load_errors + results:
                 history.record(self.store.project.files, result, read.get(history.key(result.source)))
             self._save_list()
+            if any(not r.error for r in results):
+                self._drop_draft()
         self.show_result(self.load_errors + results, folder)
 
     def _export_restore(self) -> None:
@@ -2270,6 +2342,8 @@ class MainWindow(QMainWindow):
             out.append(("Eigene Angaben: Hinweis", f"Die Zeit reichte nicht für alles: {self.scan.own_unread} Textabschnitte hat das große Sprachmodell nicht gelesen."))
         if self.scan.unread and assistant.ready():
             out.append(("Kontrolllesung: Hinweis", f"Die Zeit reichte nicht für alles: {self.scan.unread} Textabschnitte hat das große Sprachmodell nicht noch einmal gelesen."))
+        if self.restored:
+            out.append(("Vom letzten Mal übernommen", "1 Antwort" if self.restored == 1 else f"{self.restored} Antworten"))
         doubt = [s.raw for s in self.scan.suggestions if s.accepted]
         names = " | ".join(self.scan.firms_in_text()).casefold()
         rest = self.scan.firms_left()
