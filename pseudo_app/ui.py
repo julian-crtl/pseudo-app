@@ -1328,7 +1328,7 @@ class MainWindow(QMainWindow):
     # ---- Rückfragen und Namen --------------------------------------------
     def compare_names(self, replay: bool = True) -> None:
         self.replay = replay                    # False: frühere Antworten noch einmal zeigen
-        self._run("Namen werden verglichen …", lambda _: self.scan.resolver(self.auto), self._compared)
+        self._run("Namen werden verglichen …", lambda _: self.scan.resolver(self.auto).prepare(), self._compared)
 
     def _compared(self, resolver: Resolver) -> None:
         self.resolver = resolver
@@ -1777,12 +1777,13 @@ class MainWindow(QMainWindow):
         self._show_unsure(codes)
         self._show_companies(extra)
         maybe_firms = self.scan.cell_names()
+        same_name = project.key_index()         # einmal für alle: bei Tausenden Personen dauert das sonst Minuten
         for r, (pid, raws) in enumerate(sorted(spellings.items()), unsure):
             # Schon bekannte Personen sind in früheren Dateien ersetzt worden: nicht mehr abwählbar
             self.review.setItem(r, 0, check_item(True, pid, enabled=pid not in self.work.persons))
             person = project.persons[pid]
             shown = person.display + (f" (geb. {german_date(person.births[0])})" if len(
-                project.key_index().get(person.name.key, ())) > 1 and person.births else "")
+                same_name.get(person.name.key, ())) > 1 and person.births else "")
             for c, text in enumerate((" | ".join(raws), shown, project.pseudonym(pid)), 1):
                 item = QTableWidgetItem(text)
                 item.setToolTip(text)

@@ -40,6 +40,7 @@ class Entity:
 class Model:
     def __init__(self, folder: Path = FOLDER, file: str = "modell.onnx"):
         import onnxruntime as ort
+        ort.disable_telemetry_events()          # zusätzlich zur Sperre in __init__.py
         from tokenizers import Tokenizer
         options = ort.SessionOptions()
         options.intra_op_num_threads = max(1, min(8, (os.cpu_count() or 2) // 2))

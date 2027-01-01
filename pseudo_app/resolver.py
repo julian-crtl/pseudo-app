@@ -157,6 +157,7 @@ class Resolver:
                              if r.name.key and not self._ignored(r)),
                             key=lambda r: (-r.name.completeness, not r.birth, -r.count))
         self._queue = list(self._open)
+        self._ready: list[Question] | None = None
         self._question: Question | None = None
 
     def _ignored(self, ref: NameRef) -> bool:
@@ -279,11 +280,19 @@ class Resolver:
         return Question(ref.shown, f"Der Name kommt {times}{place} vor und ähnelt einem bekannten "
                                    f"Namen.{sentence}", found)
 
+    def prepare(self) -> "Resolver":
+        """Erste Runde schon im Hintergrund rechnen: Bei Tausenden Namen stünde sonst das Fenster still."""
+        self._ready = self.open_questions()
+        return self
+
     def open_questions(self) -> list[Question]:
         """Ordnet alles Eindeutige zu und liefert die offenen Fragen dieser Runde.
 
         Was einem noch offenen Namen ähnelt, wartet auf dessen Antwort und kommt in der nächsten Runde.
         """
+        if self._ready is not None:
+            ready, self._ready = self._ready, None
+            return ready
         while True:
             before = len(self._open)
             questions = self._round()

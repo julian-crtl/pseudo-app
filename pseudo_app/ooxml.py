@@ -41,8 +41,8 @@ def scrub_attributes(el, text_fn: Callable[[str], str], exact: dict[str, str] | 
                 el.set(name, changed)
 
 
-def rewrite_package(src: bytes, handle: Callable[[str, object], None], strip: bool = False) -> tuple[bytes, list[str]]:
-    """Kopiert das Paket. `handle(teil, wurzel)` darf jeden XML-Teil verändern.
+def rewrite_package(src: bytes, handle: Callable[[str, object], object], strip: bool = False) -> tuple[bytes, list[str]]:
+    """Kopiert das Paket. `handle(teil, wurzel)` darf jeden XML-Teil verändern oder eine andere Wurzel zurückgeben.
 
     Autor, Firma und Vorschaubild werden immer entfernt, mit `strip` sämtliche Metadaten.
     Liefert (neue Datei, Hinweise auf nicht prüfbare Inhalte).
@@ -64,7 +64,8 @@ def rewrite_package(src: bytes, handle: Callable[[str, object], None], strip: bo
                 except etree.XMLSyntaxError:
                     notes[f"Teil „{part}“ konnte nicht geprüft werden."] = None
                 else:
-                    handle(part, root)
+                    other = handle(part, root)
+                    root = root if other is None else other
                     if part.startswith("docProps/"):
                         for el in root.iter():
                             if local(el) in _BLANK_META:

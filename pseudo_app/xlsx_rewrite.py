@@ -159,16 +159,16 @@ def rewrite(src: bytes, edits: CellEdits, text_fn: Callable[[str], str],
             roots[part] = parse(zf.read(part))
             used |= _edit_sheet(roots[part], edits.get(name, {}), text_fn)
 
-    def handle(part: str, root) -> None:
-        if part in roots:
-            root[:] = roots[part][:]
+    def handle(part: str, root):
+        # Bearbeitete Wurzel weitergeben statt Zeilen umzuhängen: das dauert bei großen Blättern Minuten.
+        root = roots.get(part, root)
         if part == "xl/sharedStrings.xml":
             for i, si in enumerate(e for e in root if local(e) == "si"):
                 if i not in used:           # nicht mehr benutzt: enthält noch echte Namen
                     _set_plain(si, "")
                 elif (new := text_fn(old := _joined(si))) != old:
                     _set_plain(si, new)
-            return
+            return None
         _generic(root, part, text_fn, value_map)
         if part == "xl/workbook.xml":
             _clean_workbook(root)
@@ -181,6 +181,7 @@ def rewrite(src: bytes, edits: CellEdits, text_fn: Callable[[str], str],
             for el in root.iter():
                 if local(el) == "author":
                     el.text = "Autor"
+        return root
 
     return rewrite_package(src, handle, strip)
 
