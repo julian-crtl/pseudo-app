@@ -214,3 +214,128 @@ def test_names_are_shown_as_text(window):       # noqa: F811
     from pseudo_app.widgets import person_html
     shown = person_html("Anna <b>Kraus", [], ["a & b"], [Spot("x<y.docx", "Herr »Kraus« <i>")], "Anna Krause")
     assert "<b>Kraus</b>" in shown and "<i>" not in shown and "Anna &lt;" in shown and "x&lt;y.docx" in shown and "a &amp; b" in shown
+
+
+# ---- viele Fragen --------------------------------------------------------
+@pytest.fixture
+def many(window):       # noqa: F811
+    """40 Fragen; bei der letzten kommen zwei Personen in Frage."""
+    app, w = window
+    w.store = ProjectStore.create("Viele", "geheim123")
+    w.show_files()
+    w.points, w.auto, w.replay, m = [], False, True, Mentions()
+    names = [a + b for a in ("Alt", "Berg", "Cron", "Dorn", "Eich") for b in ("hoff", "mann", "stein", "wald", "feld", "bach", "kamp", "rode")]
+    for n in names:
+        m.add(f"Max {n}", spot=Spot("a.docx", f"Herr Max {n}"))
+    m.add(f"Moritz {names[-1]}")
+    for n in names:
+        m.add(f"M. {n}", spot=Spot("b.docx", f"Zahlung von M. {n}"))
+    w._compared(Resolver(w.store.project, m))
+    app.processEvents()
+    assert len(w.questions) == 40
+    return app, w
+
+
+def shown(w):
+    return [r for r in range(w.question_table.rowCount()) if not w.question_table.isRowHidden(r)]
+
+
+def visible(w, r):
+    table = w.question_table
+    top = table.rowViewportPosition(r)
+    return 0 <= top and top + table.rowHeight(r) <= table.viewport().height()
+
+
+def test_jump_to_what_is_still_open(many):
+    app, w = many
+    for r, box in enumerate(w.answer_boxes):
+        if r not in (7, 22, 35):
+            box.setCurrentIndex(1)
+    assert w.question_left.text() == "3 von 40 offen" and not w.question_next.isEnabled()
+    for r in (7, 22, 35, 7):                    # nach der letzten wieder von vorn
+        w.next_open.click()
+        app.processEvents()
+        assert w.marked == r and visible(w, r)
+        picture, table = w.question_table.viewport().grab().toImage(), w.question_table
+        scale = picture.devicePixelRatio()
+        color = lambda i: picture.pixelColor(int(3 * scale), int((table.rowViewportPosition(i) + 5) * scale)).name()
+        assert [i for i in range(40) if visible(w, i) and color(i) == ui.theme.SELECT] == [r]
+    shot(w, "54_naechste_offene")
+    for r in (7, 22, 35):
+        w.answer_boxes[r].setCurrentIndex(1)
+    assert w.question_next.isEnabled() and w.next_open.isHidden()
+
+
+def test_show_only_open(many):
+    app, w = many
+    for r, box in enumerate(w.answer_boxes):
+        if r not in (7, 22, 35):
+            box.setCurrentIndex(1)
+    w.only_open.click()
+    assert shown(w) == [7, 22, 35]
+    app.processEvents()
+    shot(w, "55_nur_offene")
+    w.answer_boxes[7].setCurrentIndex(1)
+    assert shown(w) == [7, 22, 35]              # bleibt stehen, falls man sich verklickt hat
+    w.answer_boxes[22].setCurrentIndex(1)
+    assert shown(w) == [22, 35]
+    w.answer_boxes[35].setCurrentIndex(1)
+    assert shown(w) == [35] and w.question_next.isEnabled()
+    w.only_open.click()
+    assert len(shown(w)) == 40
+
+
+def test_row_stays_under_the_mouse(many):
+    app, w = many
+    w.only_open.click()
+    w.answer_boxes[20].setCurrentIndex(1)
+    w.question_table.verticalScrollBar().setValue(w.question_table.rowHeight(0) * 19)
+    app.processEvents()
+    before = w.question_table.rowViewportPosition(22)
+    w.answer_boxes[22].setCurrentIndex(1)
+    app.processEvents()
+    assert 20 not in shown(w) and w.question_table.rowViewportPosition(22) == before
+
+
+def test_answers_by_hand_survive_the_common_ones(many):
+    app, w = many
+    w.answer_boxes[3].setCurrentIndex(w.answer_boxes[3].findText(ui.NO_NAME))
+    w.answer_boxes[5].setCurrentIndex(w.answer_boxes[5].findText(ui.NEW_PERSON))
+    app.processEvents()
+    why = w.question_cells[3][2]                # zweizeiliger Hinweis, nicht abgeschnitten
+    assert why.height() >= why.heightForWidth(why.width())
+    w.same_button.click()
+    assert w.answer_boxes[3].currentText() == ui.NO_NAME and w.answer_boxes[5].currentText() == ui.NEW_PERSON
+    assert w._open_rows() == [39] and "1 von 40 offen, davon 1 nicht eindeutig" in w.question_left.text()
+    w.answer_boxes[8].setCurrentIndex(w.answer_boxes[8].findText(ui.NEW_PERSON))     # danach von Hand geändert
+    app.processEvents()
+    shot(w, "56_rueckgaengig")
+    w.resize(1000, 700)
+    app.processEvents()
+    shot(w, "57_rueckgaengig_schmal")
+    assert w.width() == 1000 and w.undo_button.geometry().right() < w.question_next.geometry().left()
+    w.undo_button.click()
+    assert [r for r in range(40) if r not in w._open_rows()] == [3, 5, 8] and w.undo_button.isHidden()
+    w.only_open.click()
+    w.other_button.click()
+    assert w.question_next.isEnabled() and shown(w)         # nichts mehr offen, aber die Seite ist nicht leer
+    assert w.answer_boxes[3].currentText() == ui.NO_NAME
+    for q, box in zip(w.questions, w.answer_boxes):
+        w._give_answer(q, box.currentData())
+    assert not w.resolver.open_questions()
+
+
+def test_open_ones_of_another_kind(asked):
+    """Ist in der gewählten Art nichts mehr offen, zeigt der Knopf die übrigen Arten."""
+    app, w = asked
+    kinds = {q.category for q in w.questions}
+    assert len(kinds) > 1
+    first = w.questions[0].category
+    for q, box in zip(w.questions, w.answer_boxes):
+        if q.category == first:
+            box.setCurrentIndex(1)
+    w.only_open.click()
+    w.kind_box.setCurrentIndex(w.kind_box.findData(first))
+    assert shown(w) and not w.only_open.isChecked()
+    w.next_open.click()
+    assert w.kind_box.currentIndex() == 0 and w.questions[w.marked].category != first

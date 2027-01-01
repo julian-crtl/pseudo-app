@@ -522,7 +522,7 @@ def test_many_questions_at_once(window, tmp_path):
     assert len(w.questions) == 11
     w.kind_box.setCurrentIndex(w.kind_box.findData("Der Vorname ist abgekürzt"))
     w.same_button.click()
-    assert "2 von 11 offen, bei 1 kommen mehrere" in w.question_left.text()     # Jost und Kraus/Krause
+    assert "2 von 11 offen, davon 1 nicht eindeutig" in w.question_left.text()     # Jost und Kraus/Krause
     shot(w, "22_viele_fragen")
     w.kind_box.setCurrentIndex(0)
     for q, box in zip(w.questions, w.answer_boxes):

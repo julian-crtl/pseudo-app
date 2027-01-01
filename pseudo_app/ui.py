@@ -13,6 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
+    QCheckBox,
     QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLineEdit,
     QListWidget, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -25,13 +26,14 @@ from .project import BACKUP, FIRST, FULL, LAST, ProjectStore, WrongPassword, bac
 from .resolver import NameRef, Resolver, german_date
 from .tables import COMPANY, NONE, REMOVE, SWAPPED, TEXT
 from .widgets import (Dialog,
-    DropArea, FileImage, FolderButton, HelpDialog, MissingDialog, NameRow, NamesDialog, NewProjectDialog, OptionsDialog, PageView, PersonDialog, ProfilesDialog, PasswordDialog, ReportDialog, RestoreDialog,
+    DropArea, FileImage, FolderButton, HelpDialog, MissingDialog, NameRow, NamesDialog, NewProjectDialog, OptionsDialog, PageView, PersonDialog, ProfilesDialog, PasswordDialog, ReportDialog, RestoreDialog, RowMarker,
     add_row, ask, button, check_item, choose, known_html, label, make_table, ref_html, row, tool)
 
 APP_NAME = "Pseudonymisierer"
 NEW_PERSON, PICK_PERSON, NO_NAME = "Eine neue Person", "Andere bekannte Person wählen …", "Das ist kein Name"
 PICK, NOBODY = "pick", "nobody"
 CELL_MARGINS = (0, 12, 14, 12)          # Zellen der Rückfragen
+CELL_PADDING = 16                       # so viel schmaler als die Spalte ist eine Zelle (theme.py, ::item)
 IS_PERSON, IS_COMPANY = "Ist ein Mensch", "Ist eine Firma"
 PAGES = ["start", "files", "columns", "questions", "review", "preview", "result", "work"]
 STEPS = ["Dateien lesen", "Spalten und Inhalte verstehen", "Namen und Firmen suchen", "Kopien speichern"]
@@ -1354,21 +1356,28 @@ class MainWindow(QMainWindow):
         self.kind_box = QComboBox()
         self.kind_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.kind_box.setMinimumContentsLength(24)
-        self.kind_box.currentIndexChanged.connect(lambda _: self._filter_questions())
-        self.same_button = button("Alle: dieselbe Person", lambda: self._answer_shown(True))
-        self.other_button = button("Alle: neue Person", lambda: self._answer_shown(False))
-        self.same_button.setToolTip("Gilt für alle angezeigten Zeilen, bei denen nur eine Person in Frage kommt")
-        self.other_button.setToolTip("Gilt für alle angezeigten Zeilen")
-        page.body.addLayout(row(self.kind_box, None, self.same_button, self.other_button))
+        self.kind_box.currentIndexChanged.connect(lambda _: self._kind_chosen())
+        self.only_open = QCheckBox("Nur offene zeigen")
+        self.only_open.toggled.connect(self._only_open)
+        self.undo_button = button("Rückgängig", self._undo_shown, quiet=True)
+        self.undo_button.setToolTip("Nimmt die gemeinsam gegebenen Antworten zurück. Was du einzeln gewählt hast, bleibt.")
+        self.same_button = button("Offene: dieselbe Person", lambda: self._answer_shown(True))
+        self.other_button = button("Offene: neue Person", lambda: self._answer_shown(False))
+        self.same_button.setToolTip("Gilt für alle angezeigten offenen Zeilen, bei denen nur eine Person in Frage kommt")
+        self.other_button.setToolTip("Gilt für alle angezeigten offenen Zeilen: Jeder Name bekommt ein eigenes Pseudonym")
+        page.body.addLayout(row(self.kind_box, self.only_open, None, self.same_button, self.other_button))
         self.question_table = make_table(["", "", ""], {2: 310}, row_height=56)
         self.question_table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)      # Zeilen sind unterschiedlich hoch
+        self.question_marker = RowMarker(self.question_table)
+        self.question_table.setItemDelegate(self.question_marker)
         self.question_cells, self.fit_timer = [], QTimer(self, singleShot=True, interval=0)
         self.fit_timer.timeout.connect(self._fit_questions)
         self.question_table.horizontalHeader().sectionResized.connect(lambda *_: self.fit_timer.start())
         page.body.addWidget(self.question_table, 1)
         self.question_left = label("", "info", wrap=False)
         self.question_next = button("Weiter", self.questions_done, True)
-        page.footer(button("Zurück", self._back_from_questions), self.question_left, None, self.question_next)
+        self.next_open = button("Nächste offene Frage", self.show_next_open)
+        page.footer(button("Zurück", self._back_from_questions), self.question_left, self.next_open, self.undo_button, None, self.question_next)
         return page
 
     def _earlier_answer(self, question) -> "int | str | NameRef | None":
@@ -1420,6 +1429,8 @@ class MainWindow(QMainWindow):
         self.answer_boxes: list[QComboBox] = []
         self.question_cells: list[tuple] = []           # je Zeile: links, rechts, unter dem Auswahlfeld
         self.last_index: list[int] = []
+        self.filled, self.filling = set(), False        # gemeinsam beantwortete Zeilen
+        self._mark(-1)
         plain = lambda text, color: f'<div style="color:{color}">{html.escape(text).replace(chr(10), "<br>")}</div>'
         for r, p in enumerate(self.points):
             self._question_row(r, plain(p.raw, theme.TEXT), plain(p.reason, theme.MUTED), "", p.raw, [*p.options],
@@ -1442,6 +1453,8 @@ class MainWindow(QMainWindow):
             self.kind_box.addItem(f"{kind} ({count})", kind)
         self.kind_box.blockSignals(False)
         self.kind_box.setVisible(len(kinds) > 1)
+        self._set_only_open(False)
+        self.undo_button.hide()
         for item in (self.same_button, self.other_button):
             item.setVisible(len(self.questions) > 1)
         self.question_title.setText("Offene Punkte" if self.points else "Rückfragen")
@@ -1516,28 +1529,101 @@ class MainWindow(QMainWindow):
         """Zeilenhöhe nach dem Inhalt, auch wenn das Fenster schmaler wird."""
         left, top, right, bottom = CELL_MARGINS
         for r in range(len(self.question_cells)) if rows is None else rows:
-            heights = [0 if c == 2 and not cell.text() else cell.heightForWidth(self.question_table.columnWidth(c) - left - right)
+            heights = [0 if c == 2 and not cell.text() else cell.heightForWidth(self.question_table.columnWidth(c) - CELL_PADDING - left - right)
                        for c, cell in enumerate(self.question_cells[r])]
             heights[2] += self.answer_boxes[r].sizeHint().height() + (6 if heights[2] else 0)
             self.question_table.setRowHeight(r, max(heights) + top + bottom + 2)
 
-    def _filter_questions(self) -> None:
-        kind = self.kind_box.currentData()
-        for r, q in enumerate(self._entries()):
-            self.question_table.setRowHidden(r, bool(kind) and q.category != kind)
+    def _open_rows(self, kind: str = "") -> list[int]:
+        """Noch nicht beantwortete Zeilen, auf Wunsch nur die einer Art."""
+        return [r for r, (q, box) in enumerate(zip(self._entries(), self.answer_boxes))
+                if box.currentIndex() == 0 and (not kind or q.category == kind)]
+
+    def _filter_questions(self, keep: "set[int] | frozenset[int]" = frozenset()) -> None:
+        """`keep`: eben beantwortete Zeilen, die auch bei „Nur offene zeigen“ stehen bleiben."""
+        kind, only = self.kind_box.currentData(), self.only_open.isChecked()
+        for r, (q, box) in enumerate(zip(self._entries(), self.answer_boxes)):
+            self.question_table.setRowHidden(r, bool(kind) and q.category != kind or only and box.currentIndex() != 0 and r not in keep)
+
+    def _set_only_open(self, on: bool) -> None:
+        self.only_open.blockSignals(True)
+        self.only_open.setChecked(on)
+        self.only_open.blockSignals(False)
+
+    def _kind_chosen(self) -> None:
+        if not self._open_rows(self.kind_box.currentData()):        # sonst wäre die Seite leer
+            self._set_only_open(False)
+        self._filter_questions()
+
+    def _only_open(self, on: bool) -> None:
+        if on and not self._open_rows(self.kind_box.currentData()):
+            self._all_kinds()
+        self._filter_questions()
+
+    def _all_kinds(self) -> None:
+        self.kind_box.blockSignals(True)
+        self.kind_box.setCurrentIndex(0)
+        self.kind_box.blockSignals(False)
+
+    def show_next_open(self) -> None:
+        """Springt zur nächsten offenen Zeile, nach der letzten wieder zur ersten."""
+        rows = self._open_rows(self.kind_box.currentData())
+        if not rows:
+            self._all_kinds()                   # in dieser Art ist alles beantwortet
+            rows = self._open_rows()
+        if not rows:
+            return
+        self._filter_questions()
+        target = next((r for r in rows if r > self.marked), rows[0])
+        self._mark(target)
+        self.question_table.scrollTo(self.question_table.model().index(target, 0), QAbstractItemView.ScrollHint.PositionAtCenter)
+        self.answer_boxes[target].setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _mark(self, index: int) -> None:
+        self.marked = self.question_marker.row = index
+        self.question_table.viewport().update()
 
     def _answer_shown(self, same: bool) -> None:
-        skipped = 0
-        for r, q in enumerate(self.questions, len(self.points)):
-            if self.question_table.isRowHidden(r):
+        """Füllt nur, was noch offen ist. Einzeln gegebene Antworten bleiben."""
+        skipped, filled = 0, []
+        self.filling = True
+        for r in self._open_rows(self.kind_box.currentData()):
+            if r < len(self.points):
                 continue
-            if same and len(q.candidates) != 1:
-                skipped += self.answer_boxes[r].currentIndex() == 0
+            if same and len(self.questions[r - len(self.points)].candidates) != 1:
+                skipped += 1
                 continue
             self.answer_boxes[r].setCurrentIndex(1 if same else self.answer_boxes[r].findText(NEW_PERSON))
+            filled.append(r)
+        self.filling = False
+        if filled:
+            self.filled = set(filled)
+        self.undo_button.setVisible(bool(self.filled))
+        # Bleibt nichts offen, wäre die Seite bei „Nur offene zeigen“ leer.
+        self._filter_questions(frozenset() if self._open_rows(self.kind_box.currentData()) else frozenset(filled))
         self._count_open()
         if skipped:
-            self.question_left.setText(f"{self.question_left.text()}, bei {skipped} kommen mehrere Personen in Frage")
+            self.question_left.setText(f"{self.question_left.text()}, davon {skipped} nicht eindeutig")
+
+    def _undo_shown(self) -> None:
+        self.filling = True
+        for r in self.filled:
+            self.answer_boxes[r].setCurrentIndex(0)
+        self.filling, self.filled = False, set()
+        self.undo_button.hide()
+        self._filter_questions()
+        self._count_open()
+
+    def _hide_answered(self, index: int) -> None:
+        """Bei „Nur offene zeigen“: Die eben beantwortete Zeile bleibt zum Korrigieren stehen, frühere verschwinden."""
+        table = self.question_table
+        gone = [r for r, box in enumerate(self.answer_boxes) if r != index and box.currentIndex() != 0 and not table.isRowHidden(r)]
+        above, bar = sum(table.rowHeight(r) for r in gone if r < index), table.verticalScrollBar()
+        at = bar.value()
+        for r in gone:
+            table.hideRow(r)
+        table.updateGeometries()
+        bar.setValue(at - above)                # die Zeile unter der Maus soll nicht wegspringen
 
     def _answered(self, index: int) -> None:
         box = self.answer_boxes[index]
@@ -1551,6 +1637,12 @@ class MainWindow(QMainWindow):
             self._remember_answer(self.questions[index - len(self.points)], box.currentData())
             self._show_known(index)
             self._fit_questions([index])
+        if self.filling:                        # gemeinsame Antwort: Anzeige folgt am Ende
+            return
+        self.filled.discard(index)
+        self.undo_button.setVisible(bool(self.filled))
+        if self.only_open.isChecked():
+            self._hide_answered(index)
         self._count_open()
 
     @staticmethod
@@ -1577,6 +1669,9 @@ class MainWindow(QMainWindow):
         left = sum(1 for box in self.answer_boxes if box.currentIndex() == 0)
         self.question_left.setText("Alle Fragen beantwortet" if not left else f"{left} von {len(self.answer_boxes)} offen")
         self.question_next.setEnabled(left == 0)
+        self.next_open.setVisible(left > 0)
+        for item in (self.same_button, self.other_button):
+            item.setEnabled(left > 0)
 
     def questions_done(self) -> None:
         if self.points:

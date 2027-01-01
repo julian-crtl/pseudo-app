@@ -34,6 +34,12 @@ Nummern und Codes werden zuverlässiger erkannt als Angaben wie „Beruf“ oder
 
 Im Zweifel ist „Eine neue Person“ die vorsichtigere Wahl: Dann werden keine Angaben zweier Menschen vermischt.
 
+**Viele Fragen?**
+
+- **Nächste offene Frage** springt zur nächsten Zeile, die noch keine Antwort hat.
+- **Nur offene zeigen** blendet alles Beantwortete aus. Die zuletzt beantwortete Zeile bleibt stehen, falls du dich verklickt hast.
+- **Offene: dieselbe Person** und **Offene: neue Person** beantworten alle angezeigten Zeilen, die noch offen sind. Was du einzeln gewählt hast, bleibt. Passen mehrere Personen, bleibt die Zeile bei „dieselbe Person“ offen. Mit **Rückgängig** nimmst du die gemeinsamen Antworten zurück.
+
 **Falsch zugeordnet?** Öffne „Bekannte Namen“. Mit **Zusammenlegen** werden zwei Einträge zu einer Person, mit **Trennen** wird aus einem Eintrag zwei. Betroffene Dateien kreuzt die App in der Dateiliste an, damit du sie neu pseudonymisieren kannst.
 
 # Ergebnis und Ampel

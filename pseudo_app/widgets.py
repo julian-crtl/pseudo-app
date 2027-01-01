@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QAbstractItemView, QStyledItemDelegate, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton,
     QSizePolicy, QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
@@ -127,6 +127,16 @@ def make_table(headers: list[str], stretch: dict[int, int], row_height: int = 46
         else:
             header.setSectionResizeMode(c, QHeaderView.ResizeMode.Stretch)
     return table
+
+
+class RowMarker(QStyledItemDelegate):
+    """Hebt eine Zeile hervor, auch wenn ihre Zellen eigene Bedienelemente enthalten."""
+    row = -1
+
+    def paint(self, painter, option, index) -> None:
+        if index.row() == self.row:
+            painter.fillRect(option.rect, QColor(theme.SELECT))
+        super().paint(painter, option, index)
 
 
 def style_combo(current: str = STYLE_CODE) -> QComboBox:

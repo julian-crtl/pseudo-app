@@ -66,7 +66,7 @@ Fälschlich geschwärzte Wörter gibt „Kein Name“ in der PDF-Ansicht überal
   angewendet wird.
 - Schreiben Tabellenblätter Namen verschieden („Müller, Max“, „Max Müller“, „Müller Max“), erkennt die App die
   Reihenfolge je Spalte. Auf der Seite „Spalten prüfen“ lässt sie sich ändern („Ganzer Name“ oder „Nachname Vorname“).
-- Verbleibende Rückfragen stehen gesammelt auf einer Seite; gleichartige lassen sich auf einmal beantworten. Beide Personen stehen nebeneinander, mit Geburtsdatum und Fundstellen; im Auswahlfeld lässt sich auch jede andere bekannte Person wählen.
+- Verbleibende Rückfragen stehen gesammelt auf einer Seite; gleichartige lassen sich auf einmal beantworten, und noch offene lassen sich anspringen oder einzeln anzeigen. Beide Personen stehen nebeneinander, mit Geburtsdatum und Fundstellen; im Auswahlfeld lässt sich auch jede andere bekannte Person wählen.
 - Unter „Bekannte Namen“ lassen sich Personen zusammenlegen und trennen. Betroffene Kopien werden zum Erneuern vorgemerkt, alte Kopien bleiben zurückübersetzbar.
 - Bankverbindungen: IBAN, Kontonummer, Kreditkarte, BIC/BLZ, Gläubiger-ID und Mandatsreferenz lassen sich ersetzen oder
   schwärzen. Kontonummer mit BLZ und die passende IBAN bekommen dasselbe Pseudonym.
