@@ -56,6 +56,9 @@ jobs:
           $blau, $weiss = $bild.GetPixel(16, 2), $bild.GetPixel(16, 25)
           Write-Output "Symbol der Programmdatei: $($bild.Width)x$($bild.Height) oben $blau unten $weiss"
           if ($blau.B -lt 200 -or $blau.R -gt 110 -or $weiss.R -lt 230) { throw "Die Programmdatei zeigt nicht das Logo" }
+      - name: Ab jetzt alle Verbindungen aufzeichnen
+        shell: pwsh
+        run: ./werkzeug_netz.ps1 -Start
       - name: Installieren und großes Sprachmodell ausprobieren
         shell: pwsh
         run: |
@@ -72,8 +75,26 @@ jobs:
           Get-Content "$env:RUNNER_TEMP\selbsttest-modell.txt" -Encoding utf8 -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { Select-String -Path setup.log -Pattern "gguf|xception|download" | Select-Object -Last 20 | ForEach-Object Line; throw "Sprachmodell-Test fehlgeschlagen: $($p.ExitCode)" }
           if (Get-Process llama-server -ErrorAction SilentlyContinue) { throw "Hilfsprogramm läuft nach dem Beenden weiter" }
+      # Die App soll nicht merken, dass sie auf einem Testcomputer läuft: Manche Bibliotheken halten dort still.
+      - name: Ganzer Durchlauf mit erfundenen Dateien
+        shell: pwsh
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Pseudonymisierer"
+          $quelle = (Resolve-Path testdaten).Path
+          Get-ChildItem Env: | Where-Object { $_.Name -match "^(CI|TF_BUILD|GITHUB_.*|RUNNER_.*)$" -and $_.Name -ne "RUNNER_TEMP" } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+          $p = Start-Process "$app\Pseudonymisierer.exe" -ArgumentList "--selbsttest-ablauf", "`"$quelle`"", "90" -PassThru -WorkingDirectory $env:RUNNER_TEMP
+          if (-not $p.WaitForExit(1800000)) { $p.Kill(); throw "Durchlauf hängt" }
+          Get-Content "$env:RUNNER_TEMP\selbsttest-ablauf.txt" -Encoding utf8 -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "Durchlauf fehlgeschlagen: $($p.ExitCode)" }
+      - name: Gegenprobe für den Internet-Test
+        shell: pwsh
+        run: ./werkzeug_netz.ps1 -Gegenprobe "$env:LOCALAPPDATA\Programs\Pseudonymisierer"
+      - name: Überträgt die App etwas ins Internet?
+        shell: pwsh
+        run: ./werkzeug_netz.ps1 -Auswerten "$env:LOCALAPPDATA\Programs\Pseudonymisierer"
       # Als Release statt "Artifact": die Datei ist wegen des Sprachmodells mehrere hundert MB groß.
       - name: Installationsdatei veröffentlichen
+        if: github.ref == 'refs/heads/main'         # Probeläufe auf anderen Zweigen veröffentlichen nichts
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

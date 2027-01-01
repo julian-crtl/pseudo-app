@@ -12,7 +12,7 @@ Beim ersten Mal lädt das Installationsprogramm auf Wunsch zusätzlich ein groß
 
 Zum Aktualisieren die App schließen und die neue Datei über die alte installieren. Die App ist nicht signiert: Falls Windows
 warnt, auf „Weitere Informationen“ und dann „Trotzdem ausführen“ klicken. Die App sucht nicht selbst nach Updates, weil sie
-nie ins Internet geht. Nur das Installationsprogramm lädt das Sprachmodell herunter, eigene Dateien werden dabei nicht übertragen.
+nie ins Internet geht. Nur das Installationsprogramm lädt das Sprachmodell herunter, eigene Dateien werden dabei nicht übertragen. Vor jeder Veröffentlichung bearbeitet die fertig installierte App unter Windows erfundene Dateien, während alle Verbindungen aufgezeichnet werden. Will sie nach außen, wird die Version nicht veröffentlicht (`werkzeug_netz.ps1`).
 
 ## Ablauf in der App
 Projekt anlegen oder öffnen → Dateien/Ordner hineinziehen → „Dateien pseudonymisieren“ → fertig. Die App hält nur an, wenn etwas

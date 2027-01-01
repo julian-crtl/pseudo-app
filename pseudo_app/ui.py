@@ -2468,6 +2468,10 @@ def main() -> int:
         sys.excepthook = _unexpected
     window = MainWindow()
     window.show()
+    if "--selbsttest-ablauf" in sys.argv:   # vom Build genutzt: ein ganzer Durchlauf, während alle Verbindungen aufgezeichnet werden
+        from . import selbsttest
+        at = sys.argv.index("--selbsttest-ablauf")
+        return selbsttest.run(app, window, Path(sys.argv[at + 1]), float(sys.argv[at + 2]))
     if "--selbsttest-modell" in sys.argv:   # vom Build genutzt: rechnet das große Sprachmodell nach der Installation?
         return _model_test()
     if "--selbsttest" in sys.argv:          # vom Build genutzt: funktioniert die fertige App wirklich?
