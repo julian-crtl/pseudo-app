@@ -4,7 +4,7 @@
 [Setup]
 AppId={{6B0B6E0B-7C0B-4E57-9D53-5B0F6F0C2A11}
 AppName=Pseudonymisierer
-AppVersion=0.26.2
+AppVersion=0.26.3
 DefaultDirName={localappdata}\Programs\Pseudonymisierer
 DisableDirPage=yes
 DisableProgramGroupPage=yes

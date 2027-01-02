@@ -14,7 +14,7 @@ from lxml import etree
 
 from .blocks import Block, Span
 from .names import apply_spans
-from .ooxml import is_text_part, local, parse, rewrite_package, scrub_attributes
+from .ooxml import is_text_part, local, parse, rewrite_package, scrub_attributes, scrub_links
 from .tables import name_cells
 
 _TEXT_PARTS = re.compile(r"word/(?:document|header\d*|footer\d*|footnotes|endnotes|comments|glossary/document)\.xml")
@@ -118,6 +118,9 @@ def _apply(nodes: list, spans: list[Span]) -> None:
 def rewrite(src: bytes, spans: dict[tuple[str, int], list[Span]],
             text_fn: Callable[[str], str], strip: bool = False) -> tuple[bytes, list[str]]:
     def handle(part: str, root) -> None:
+        if part.endswith(".rels"):
+            scrub_links(root, text_fn)
+            return
         if _TEXT_PARTS.fullmatch(part):
             for i, (_, nodes) in enumerate(_units(root)):
                 if found := spans.get((part, i)):

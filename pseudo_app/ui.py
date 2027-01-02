@@ -37,10 +37,11 @@ CELL_MARGINS = (0, 12, 14, 12)          # Zellen der Rückfragen
 CELL_PADDING = 16                       # so viel schmaler als die Spalte ist eine Zelle (theme.py, ::item)
 IS_PERSON, IS_COMPANY = "Ist ein Mensch", "Ist eine Firma"
 PAGES = ["start", "files", "columns", "questions", "review", "preview", "result", "work"]
-STEPS = ["Dateien lesen", "Spalten und Inhalte verstehen", "Namen und Firmen suchen", "Kopien speichern"]
+STEPS = ["Dateien lesen", "Spalten verstehen", "Namen und andere Angaben suchen", "Ersetzen, prüfen und speichern"]
 READ, UNDERSTAND, SEARCH, SAVE = range(4)
 KINDS = [(NONE, "Kein Name"), (FULL, "Ganzer Name"), (SWAPPED, "Nachname Vorname"), (FIRST, "Vorname"), (LAST, "Nachname"),
          (COMPANY, "Firma"), (TEXT, "Text mit Namen"), (REMOVE, "Inhalt entfernen")]
+TABLE_FILES = (".xlsx", ".xls", ".csv")
 FILE_FILTER = "Excel, CSV, Word und PDF (*.xlsx *.xls *.csv *.docx *.doc *.pdf)"
 
 
@@ -282,12 +283,14 @@ class MainWindow(QMainWindow):
     def _set_step(self, step: int) -> None:
         self._measure()
         self.work_step = step
-        names = ["Dateien lesen", "Echte Namen einsetzen"] if self.restoring else STEPS
+        names = list(enumerate(["Dateien lesen", "Echte Namen einsetzen"] if self.restoring else STEPS))
+        if not self.restoring and not any(p.suffix.lower() in TABLE_FILES for p, _ in self.paths):
+            del names[UNDERSTAND]               # Word und PDF haben keine Spalten
         while self.step_box.count():
             old = self.step_box.takeAt(0).widget()
             old.hide()
             old.deleteLater()
-        for n, name in enumerate(names):
+        for n, name in names:
             state = "✓" if n < step else "●" if n == step else "○"
             line = label(f"{state}   {name}", "strong" if n == step else "info", wrap=False)
             line.setAccessibleName(f"{name}: {'erledigt' if n < step else 'läuft gerade' if n == step else 'kommt noch'}")
@@ -1084,7 +1087,7 @@ class MainWindow(QMainWindow):
                 except engine.FileProblem as e:
                     errors.append(engine.FileResult(path, error=str(e)))
                 progress(i + 1)
-            if not restoring:
+            if not restoring and any(f.tables for f in files):
                 self.worker.enter(UNDERSTAND)
                 self.worker.say("Inhalte werden geprüft …")
                 assist.judge(files, project, self.worker.say)

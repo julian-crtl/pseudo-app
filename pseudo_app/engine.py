@@ -8,6 +8,7 @@ import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -874,6 +875,13 @@ def _export(files: list[SourceFile], folder: Path, subfolder: str, progress, con
     return results
 
 
+def _stored(value) -> str:
+    """Ein Zellwert, wie er auch in Pivot-Tabellen, Filtern und Diagrammen der Datei steht."""
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()[:10]
+    return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
+
+
 def _apply_tables(file: SourceFile, edits: dict[int, dict[tuple[int, int], str]], text_fn,
                   value_map: dict[str, str], strip: bool = False) -> tuple[bytes, list[list] | None, list[str]]:
     """edits: Tabellennummer -> {(Zeile, Spalte): Text}"""
@@ -1113,6 +1121,7 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
                     for r in range(table.data_start, len(table.rows)):
                         for cell, new in (row_address(table, r, book) | row_details(table, r, more)).items():
                             edits.setdefault(n, {}).setdefault(cell, new)
+                            value_map.setdefault(_stored(table.rows[r][cell[1]]), new)
                             result.replaced += 1
             result.person_ids = {s.ref.pid for h in cells.get(id(file), []) for s in h.segments
                                  if s.ref and s.ref.pid is not None}
@@ -1130,7 +1139,7 @@ def pseudonymize(scan: Scan, project: Project, folder: Path, progress=lambda i: 
                     for r in range(table.data_start, len(table.rows)):
                         if c < len(table.rows[r]) and table.rows[r][c] not in (None, ""):
                             edits.setdefault(n, {})[(r, c)] = ""
-                            value_map[str(table.rows[r][c])] = address.BAR
+                            value_map[_stored(table.rows[r][c])] = address.BAR
             data, rows, notes = _apply_tables(file, edits, text_fn, value_map, project.strip_metadata)
             texts = _csv_texts(rows, file.tables[0]) if rows is not None else xlsx_rewrite.all_texts(data)
             persons = set(project.persons)

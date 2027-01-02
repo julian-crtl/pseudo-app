@@ -184,6 +184,7 @@ def test_work_page_stays_until_done_and_can_be_cancelled(start, tmp_path, monkey
     assert w.work_bar.maximum() == 0 and "Tabelle 1 von 1" in w.work_detail.text() and "Läuft seit" in w.work_time.text()
     assert w.shield.isHidden() and w.cancel_button.isEnabled()
     shot(w, "32_arbeitet")
+    assert step_names(w) == ["✓   Dateien lesen", "●   Spalten verstehen", "○   Namen und andere Angaben suchen", "○   Ersetzen, prüfen und speichern"]
     w.cancel_button.click()
     wait_for(app, lambda: go.page() == "files")
     assert "Abgebrochen" in w.files_info.text() and not list((tmp_path / "aus").iterdir()) and not w.running
@@ -192,6 +193,22 @@ def test_work_page_stays_until_done_and_can_be_cancelled(start, tmp_path, monkey
     w.analyze()                                             # danach geht es ganz normal wieder
     wait_for(app, lambda: go.page() == "result")
     assert w.result_title.text() == "Fertig: 1 Datei pseudonymisiert" and "Abgebrochen" not in w.notice
+
+
+def step_names(w):
+    return [w.step_box.itemAt(i).widget().text() for i in range(w.step_box.count())]
+
+
+def test_no_column_step_without_tables(start, monkeypatch):
+    """Word und PDF haben keine Spalten: Der Punkt wäre sofort abgehakt, ohne dass etwas geschah."""
+    app, w, go = start
+    seen, real = [], w._set_step
+    monkeypatch.setattr(w, "_set_step", lambda step: (real(step), seen.append((step, step_names(w)))))
+    go(TESTDATEN / "05_brief.docx")
+    assert ui.UNDERSTAND not in [step for step, _ in seen]
+    assert seen[0][1] == ["●   Dateien lesen", "○   Namen und andere Angaben suchen", "○   Ersetzen, prüfen und speichern"]
+    assert "●   Namen und andere Angaben suchen" in next(names for step, names in seen if step == ui.SEARCH)
+    shot(w, "35_ohne_spalten")
 
 
 def test_failure_is_reported(start, tmp_path):
