@@ -27,7 +27,7 @@ from .project import BACKUP, FIRST, FULL, LAST, ProjectStore, WrongPassword, bac
 from .resolver import NameRef, Resolver, german_date
 from .tables import COMPANY, NONE, REMOVE, SWAPPED, TEXT
 from .widgets import (Dialog,
-    DropArea, FileImage, FolderButton, HelpDialog, MissingDialog, NameRow, NamesDialog, NewProjectDialog, OptionsDialog, PageView, PersonDialog, ProfilesDialog, PasswordDialog, ReportDialog, RestoreDialog, RowMarker,
+    DropArea, FileImage, FolderButton, HelpDialog, MissingDialog, NameRow, NamesDialog, NewProjectDialog, OptionsDialog, PageView, PersonDialog, PersonList, ProfilesDialog, PasswordDialog, ReportDialog, RestoreDialog, RowMarker,
     add_row, ask, button, check_item, choose, known_html, label, make_table, ref_html, row, tool)
 
 APP_NAME = "Pseudonymisierer"
@@ -662,9 +662,7 @@ class MainWindow(QMainWindow):
         self.detail_image = FileImage()
         self.detail_name = label("", "subtitle")
         self.detail_state = label("", "info")
-        self.detail_people = QListWidget()
-        self.detail_people.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.detail_people.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.detail_people = PersonList()
         self.copy_button = button("Kopie öffnen", self.open_copy)
         self.edit_button = button("", self.edit_again, icon="balken")
         self.reveal_button = button("Ordner zeigen", self.reveal_copy, quiet=True)
@@ -949,9 +947,8 @@ class MainWindow(QMainWindow):
         people = "1 Person" if entry.persons == 1 else f"{entry.persons} Personen"
         self.detail_state.setText(entry.problem or (
             f"{history.LABELS[state]}\n{people}, {entry.when}" if entry.done_at else history.LABELS[state]))
-        for pid in entry.person_ids:
-            if person := self.store.project.persons.get(pid):
-                add_row(self.detail_people, NameRow(person.display, f"Person_{pid:03d}"))
+        persons = self.store.project.persons
+        self.detail_people.show_people([(persons[pid].display, f"Person_{pid:03d}") for pid in entry.person_ids if pid in persons])
         self.copy_button.setEnabled(has_copy)
         self.reveal_button.setEnabled(has_copy)
         is_pdf = entry.source.lower().endswith(".pdf")

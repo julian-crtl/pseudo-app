@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QStyledItemDelegate, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton,
@@ -242,6 +242,51 @@ def add_row(target: QListWidget, widget: QWidget, data=None) -> None:
     item.setData(Qt.ItemDataRole.UserRole, data)
     target.addItem(item)
     target.setItemWidget(item, widget)
+
+
+class _PersonPainter(QStyledItemDelegate):
+    """Zeichnet „Name … Pseudonym“ wie `NameRow`, aber ohne eigene Bedienelemente."""
+
+    def sizeHint(self, option, index) -> QSize:
+        return QSize(10, option.fontMetrics.height() + 18)
+
+    def paint(self, painter, option, index) -> None:
+        super().paint(painter, option, index)           # Hintergrund und Trennlinie
+        painter.save()
+        area, right = option.rect.adjusted(4, 0, -4, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        code = index.data(Qt.ItemDataRole.UserRole)
+        painter.setFont(theme.mono())
+        painter.setPen(QColor(theme.ACCENT))
+        painter.drawText(area, right, code)
+        area.setRight(area.right() - painter.fontMetrics().horizontalAdvance(code) - 10)
+        font = QFont(option.font)
+        font.setWeight(QFont.Weight.Medium)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.TEXT))
+        name = QFontMetrics(font).elidedText(index.data(Qt.ItemDataRole.ToolTipRole), Qt.TextElideMode.ElideRight, area.width())
+        painter.drawText(area, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
+        painter.restore()
+
+
+class PersonList(QListWidget):
+    """Personen einer Datei. Auch Tausende erscheinen sofort, weil nur sichtbare Zeilen gezeichnet werden."""
+
+    def __init__(self):
+        super().__init__()
+        self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setUniformItemSizes(True)
+        self.setItemDelegate(_PersonPainter(self))
+
+    def show_people(self, people: list[tuple[str, str]]) -> None:
+        """`people`: (echter Name, Pseudonym)"""
+        self.clear()
+        for name, code in people:
+            item = QListWidgetItem()
+            item.setToolTip(name)
+            item.setData(Qt.ItemDataRole.UserRole, code)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{name}, {code}")
+            self.addItem(item)
 
 
 # ---- Dialoge -------------------------------------------------------------

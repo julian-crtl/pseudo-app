@@ -6,11 +6,12 @@ from pathlib import Path
 
 import openpyxl
 import pytest
-from PySide6.QtCore import QPoint, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QMessageBox
 
-from pseudo_app import ui
+from pseudo_app import history, ui
+from pseudo_app.project import Person
 
 from conftest import TESTDATEN
 
@@ -940,3 +941,28 @@ def test_help_report_and_backup(window, tmp_path, monkeypatch):
     template = next(a for a in menu.actions() if a.text() == "Immobilien")
     template.trigger()
     assert w.store.project.address_mode == "code" and "Immobilien" in w.profile_button.text() + w.profile_button.accessibleName()
+
+
+def test_file_with_thousands_of_people_opens_at_once(window, tmp_path):
+    """Eigene Bedienelemente je Person ließen das Fenster bei 4000 Personen etwa eine Minute stehen."""
+    app, w = window
+    w.store = ui.ProjectStore.create("Groß", "geheim123")
+    project = w.store.project
+    for i in range(1, 4001):
+        project.persons[i] = Person(i, f"Vor{i}", f"Erfunden{i}")
+    for name, ids in (("gross.csv", list(range(1, 4001))), ("klein.csv", [1, 2, 9999])):
+        path = tmp_path / name
+        path.write_text("Name\n", encoding="utf-8")
+        project.files[history.key(path)] = history.FileRecord(
+            str(path), name, target=str(path), done_at="2027-01-02T10:00:00", persons=len(ids), person_ids=ids)
+    w.show_files()
+    w.file_table.selectRow(1)
+    assert w.detail_people.count() == 2         # gelöschte Personen fehlen
+    start = time.perf_counter()
+    w.file_table.selectRow(0)
+    shot(w, "gross")
+    assert time.perf_counter() - start < 3
+    people = w.detail_people
+    assert people.count() == 4000 and not people.findChildren(QLabel)
+    assert people.item(3999).toolTip() == "Vor4000 Erfunden4000" and people.item(3999).data(Qt.ItemDataRole.UserRole) == "Person_4000"
+    assert w.copy_button.isEnabled()
