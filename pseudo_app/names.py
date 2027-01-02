@@ -167,7 +167,7 @@ def similarity_reason(a: ParsedName, b: ParsedName) -> str | None:
             return "Der Vorname ist abgekürzt"
     for x, y in ((a, b), (b, a)):
         if len(x.tokens) == 1 and len(y.tokens) > 1:
-            if x.tokens[0] == y.first_tokens[0]:
+            if x.tokens[0] in y.first_tokens[:1]:       # leer bei "Müller-Schmidt" ohne Vornamen
                 return "Es ist nur der Vorname angegeben"
             if x.tokens[0] in y.last_tokens:
                 return "Es ist nur ein Teil des Nachnamens angegeben"

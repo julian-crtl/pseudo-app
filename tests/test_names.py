@@ -19,7 +19,7 @@ def test_same_person(a, b):
 @pytest.mark.parametrize("a,b", [
     ("M. Müller", "Max Müller"), ("Herr Müller", "Max Müller"), ("Max Mülller", "Max Müller"),
     ("Müller Max", "Max Müller"), ("Max Peter Müller", "Max Müller"), ("Max", "Max Müller"),
-    ("Anna Müller-Schmidt", "Anna Müller"),
+    ("Anna Müller-Schmidt", "Anna Müller"), ("Schmidt", "Müller-Schmidt"), ("Müller-Schmidt", "Herr Müller"),
 ])
 def test_unclear_asks(a, b):
     assert parse_name(a).key != parse_name(b).key
@@ -30,6 +30,22 @@ def test_unclear_asks(a, b):
     ("Maria Müller", "Max Müller"), ("Anna Schmidt", "Anna Wagner"), ("P. Müller", "Max Müller")])
 def test_clearly_different(a, b):
     assert similarity_reason(parse_name(a), parse_name(b)) is None
+
+
+def test_odd_names_never_crash():
+    """Doppelname ohne Vornamen neben einem einzelnen Nachnamen brach den ganzen Durchlauf ab."""
+    odd = ["Schmidt", "Müller-Schmidt", "Herr Müller-Schmidt", "Müller", "M. Müller", "Max Müller", "Müller,", ", Max", "von der Heide", "Heide",
+           "Dr.", "Herr", "- Müller", "Müller -", "geb. Schmidt", "O-Neil", "A-B", "A", "Schmidt/Müller", "...", "", "Max , ", "Müller 2"]
+    for a in odd:
+        for b in odd:
+            similarity_reason(parse_name(a), parse_name(b))
+            mentions = Mentions()
+            mentions.add(a)
+            mentions.add(b)
+            resolver = Resolver(Project("P"), mentions)
+            while questions := resolver.open_questions():
+                for q in questions:
+                    resolver.answer(None, q)
 
 
 def test_initial_after_title_is_kept():

@@ -194,3 +194,13 @@ def test_saving_next_to_originals_uses_subfolder(tmp_path):
     src = make(tmp_path / "a.xlsx", [["Name"], ["Max Müller"]])
     _, res = run([src], Project("p"), tmp_path)
     assert res[0].target == tmp_path / "Pseudonymisiert" / "a.xlsx"
+
+
+def test_double_surname_without_first_name(tmp_path):
+    """"Schmidt" in einer Zeile, "Müller-Schmidt" in einer anderen: brach mit "tuple index out of range" ab."""
+    rows = [["Nachname", "Ort"], ["Müller-Schmidt", "Ulm"], ["Schmidt", "Köln"], ["Schmidt", "Köln"], ["Weber", "Bonn"]]
+    project, results = run([make(tmp_path / "a.xlsx", rows)], Project("p"), tmp_path / "aus")
+    assert not results[0].error and not results[0].leaks
+    names = [r[0] for r in grid(results[0].target)[1:]]
+    assert names[1] == names[2] and not {"Müller-Schmidt", "Schmidt", "Weber"} & set(names)
+    assert grid(undo(results, project, tmp_path / "zurueck")[0].target)[1][0] in ("Müller-Schmidt", "Schmidt")
